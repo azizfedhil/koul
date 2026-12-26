@@ -1,0 +1,53 @@
+name: iOS build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+env:
+  GODOT_VERSION: "4.8"
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Godot and iOS template
+        run: |
+          base=https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION-stable
+          curl -fsSL --retry 3 -o godot.zip $base/Godot_v$GODOT_VERSION-stable_macos.arm64.zip
+          curl -fsSL --retry 3 -o templates.tpz $base/Godot_v$GODOT_VERSION-stable_export_templates.tpz
+          unzip -q godot.zip -d "$RUNNER_TEMP"
+          dir="$HOME/Library/Application Support/Godot/export_templates/$GODOT_VERSION.stable"
+          mkdir -p "$dir"
+          unzip -q -j templates.tpz templates/ios.zip templates/version.txt -d "$dir"
+          rm godot.zip templates.tpz
+          echo "GODOT=$RUNNER_TEMP/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+
+      - name: Export Xcode project
+        run: |
+          mkdir -p build/ios
+          touch build/.gdignore
+          "$GODOT" --headless --path . --import
+          "$GODOT" --headless --path . --export-release iOS build/ios/Coup.ipa
+          test -d build/ios/Coup.xcodeproj
+
+      - name: Build unsigned IPA
+        run: |
+          xcodebuild -project build/ios/Coup.xcodeproj -scheme Coup \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+          mkdir Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/*.app Payload/
+          zip -qry Coup-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Coup-unsigned-ipa
+          path: Coup-unsigned.ipa
+          if-no-files-found: error

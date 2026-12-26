@@ -1,0 +1,158 @@
+class_name Modal
+extends Control
+## A window over a dimmed screen. Tapping outside it, or "سكّر", closes it.
+
+signal closed
+
+var panel: Panel
+
+
+func _init(title: String, box: Rect2) -> void:
+	size = Vector2(960, 540)
+	var shade := ColorRect.new()
+	shade.color = Color(0, 0, 0, 0.72)
+	shade.size = size
+	shade.gui_input.connect(func(event: InputEvent):
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			close())
+	add_child(shade)
+	panel = UIKit.panel(self, box, UIKit.WALNUT, UIKit.BRASS)
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	UIKit.heading(UIKit.label(panel, title, Rect2(0, 8, box.size.x, 42), 36, UIKit.BRASS))
+	UIKit.button(panel, "سكّر", Rect2(12, 12, 72, 34), UIKit.SLATE, close, 20)
+
+
+func _ready() -> void:
+	UIKit.enter(panel, 0.0, Vector2(0, 30))
+
+
+func close() -> void:
+	if is_queued_for_deletion():
+		return
+	closed.emit()
+	hide()
+	queue_free()
+
+
+## on_change is called with the name of the preference that moved.
+static func settings(on_change: Callable) -> Modal:
+	var modal := Modal.new("الإعدادات", Rect2(220, 12, 520, 516 if OS.has_feature("pc") else 466))
+	modal._volume("الموسيقى", "music_volume", 58, on_change)
+	modal._volume("الأصوات", "sfx_volume", 112, on_change)
+	modal._switch("الاهتزاز", "vibrate", 170, on_change)
+	modal._switch("رجّة الشاشة", "shake", 220, on_change)
+	modal._switch("خبّي كوارطي من الأول", "hide_cards", 270, on_change)
+	modal._switch("تأثير الشاشة القديمة", "crt", 320, on_change)
+	modal._font_choice(370, on_change)
+	UIKit.label(modal.panel, "كي الكوارط مخبية: شدّ على كارتة باش تشوفها", Rect2(20, 422, 480, 34), 19)
+	if OS.has_feature("pc"):
+		modal._switch("شاشة كاملة (F11)", "fullscreen", 462, on_change)
+	return modal
+
+
+func _volume(title: String, key: String, y: float, on_change: Callable) -> void:
+	var prefs: GDScript = Haptics
+	UIKit.label(panel, title, Rect2(350, y, 150, 48), 28)
+	var slider := HSlider.new()
+	slider.position = Vector2(110, y)
+	slider.size = Vector2(230, 48)
+	slider.max_value = 100
+	slider.step = 5
+	slider.value = roundf(prefs.get(key) * 100.0)
+	panel.add_child(slider)
+	var shown := UIKit.label(panel, "%d%%" % slider.value, Rect2(24, y, 74, 48), 26, UIKit.BRASS)
+	slider.value_changed.connect(func(value: float):
+		prefs.set(key, value / 100.0)
+		shown.text = "%d%%" % value
+		Haptics.save_prefs()
+		on_change.call(key))
+	slider.drag_ended.connect(func(_changed: bool): on_change.call(key + "_done"))
+
+
+func _switch(title: String, key: String, y: float, on_change: Callable) -> void:
+	var prefs: GDScript = Haptics
+	UIKit.label(panel, title, Rect2(180, y, 320, 44), 26)
+	var button := UIKit.button(panel, "", Rect2(40, y, 120, 42), UIKit.SLATE, Callable())
+	var draw_state := func():
+		var on: bool = prefs.get(key)
+		button.text = "إيه ✓" if on else "لا"
+		UIKit.paint(button, UIKit.MINT if on else UIKit.SLATE)
+	draw_state.call()
+	button.pressed.connect(func():
+		prefs.set(key, not prefs.get(key))
+		Haptics.save_prefs()
+		Haptics.play("select")
+		draw_state.call()
+		on_change.call(key))
+
+
+## The button shows the name of the font in use; tapping it swaps to the other.
+func _font_choice(y: float, on_change: Callable) -> void:
+	UIKit.label(panel, "نوع الخط", Rect2(230, y, 270, 44), 26)
+	var button := UIKit.button(panel, "", Rect2(30, y, 180, 42), UIKit.SLATE, Callable())
+	var draw_state := func(): button.text = "Kawkab Mono" if Haptics.kawkab else "Handjet"
+	draw_state.call()
+	button.pressed.connect(func():
+		Haptics.kawkab = not Haptics.kawkab
+		Haptics.save_prefs()
+		Haptics.play("select")
+		draw_state.call()
+		on_change.call("kawkab"))
+
+
+static func history(entries: Array) -> Modal:
+	var modal := Modal.new("السجل", Rect2(180, 40, 600, 460))
+	var list := modal._scroll(Rect2(20, 60, 560, 386))
+	for i in range(entries.size() - 1, -1, -1):
+		var color := UIKit.PARCHMENT
+		if entries[i][1] == "bad":
+			color = Color("ff9a88")
+		elif entries[i][1] == "good":
+			color = Color("9be8b4")
+		_line(list, entries[i][0], 20, color)
+	return modal
+
+
+static func how_to() -> Modal:
+	var modal := Modal.new("كيفاش تلعب", Rect2(160, 30, 640, 480))
+	var list := modal._scroll(Rect2(20, 60, 600, 406))
+	for rule in ["تبقى آخر واحد عندو كوارط: هكاكا تربح.",
+			"في دورك اختار حركة. تنجم تبلوف وتقول عندك كارتة ما عندكش.",
+			"كان واحد قالك «تكذب!» وعندك الكارتة، هو يخسر كارتة. كان ما عندكش، إنت تخسر.",
+			"كي يوصلو عندك 10 فلوس، لازمك تعمل Coup.",
+			"شدّ على أي حركة باش تعرف شنوة تعمل."]:
+		_line(list, rule, 22, UIKit.PARCHMENT)
+	for role in ["duke", "assassin", "captain", "contessa", "ambassador"]:
+		var data: Dictionary = CoupData.CARDS[role]
+		UIKit.heading(_line(list, data.name, 30, UIKit.BRASS))
+		_line(list, "%s\n%s" % [data.attack, data.defense], 20, UIKit.PARCHMENT)
+	return modal
+
+
+static func confirm(title: String, yes: String, on_yes: Callable) -> Modal:
+	var modal := Modal.new(title, Rect2(260, 180, 440, 170))
+	UIKit.button(modal.panel, yes, Rect2(30, 84, 180, 60), UIKit.CHECHIA, func():
+		modal.close()
+		on_yes.call(), 28)
+	UIKit.button(modal.panel, "لا، كمّل", Rect2(230, 84, 180, 60), UIKit.MINT, modal.close, 28)
+	return modal
+
+
+func _scroll(box: Rect2) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.position = box.position
+	scroll.size = box.size
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 10)
+	scroll.add_child(list)
+	return list
+
+
+static func _line(list: VBoxContainer, text: String, font_size: int, color: Color) -> Label:
+	var label := UIKit.label(list, text, Rect2(), font_size, color)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.mouse_filter = Control.MOUSE_FILTER_PASS  # so a finger can drag the list
+	return label
