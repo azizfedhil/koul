@@ -1,0 +1,85 @@
+name: Android build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+env:
+  GODOT_VERSION: "4.8"
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android build tools
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.1.0" "platform-tools" > /dev/null
+
+      - name: Install Godot and Android template
+        run: |
+          base=https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION-stable
+          curl -fsSL --retry 3 -o godot.zip $base/Godot_v$GODOT_VERSION-stable_linux.x86_64.zip
+          curl -fsSL --retry 3 -o templates.tpz $base/Godot_v$GODOT_VERSION-stable_export_templates.tpz
+          unzip -q godot.zip -d "$RUNNER_TEMP"
+          dir="$HOME/.local/share/godot/export_templates/$GODOT_VERSION.stable"
+          mkdir -p "$dir"
+          unzip -q -j templates.tpz templates/android_release.apk templates/android_debug.apk templates/version.txt -d "$dir"
+          rm godot.zip templates.tpz
+          echo "GODOT=$RUNNER_TEMP/Godot_v$GODOT_VERSION-stable_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Install Android build tools
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.1.0" "platform-tools" > /dev/null
+
+      - name: Point Godot at the SDKs
+        run: |
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-$GODOT_VERSION.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+
+      - name: Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          file="$RUNNER_TEMP/release.keystore"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$file"
+            password="$KEYSTORE_PASSWORD"
+          else
+            echo "::warning::No keystore secret, using a temporary key. Uninstall the old app before installing a new build."
+            password=temporary
+            keytool -genkeypair -keystore "$file" -alias koul -storepass $password -keypass $password \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=koul"
+          fi
+          {
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$file"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=koul"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$password"
+          } >> "$GITHUB_ENV"
+
+      - name: Export APK
+        run: |
+          mkdir -p build/android
+          touch build/.gdignore
+          "$GODOT" --headless --path . --import
+          "$GODOT" --headless --path . --export-release Android build/android/Coup.apk
+          test -f build/android/Coup.apk
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Coup-apk
+          path: build/android/Coup.apk
+          if-no-files-found: error
