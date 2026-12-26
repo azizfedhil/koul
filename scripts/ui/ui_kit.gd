@@ -2,6 +2,7 @@ class_name UIKit
 extends RefCounted
 ## One look for every screen: colours, chunky pressable buttons, panels and labels.
 
+const Fx := preload("res://scripts/ui/fx.gd")
 const INK := Color("140c0a")
 const WALNUT := Color("2a1a14")
 const EDGE := Color("7a543a")
@@ -35,6 +36,16 @@ static func floor_behind(parent: Node, tint := Color.WHITE) -> void:
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	full_screen(node)
 	parent.add_child(node)
+
+
+## The tiled wall behind the menus, out to the display's edges. Returns its material.
+static func tiles(parent: Node, tint: Color) -> ShaderMaterial:
+	var node := ColorRect.new()
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	node.material = Fx.material("zellige", {"tint": tint})
+	full_screen(node)
+	parent.add_child(node)
+	return node.material
 
 
 static func px(size: int) -> int:

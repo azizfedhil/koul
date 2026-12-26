@@ -23,6 +23,10 @@ var my_name := ""
 var is_host := false
 var phase := "lobby"  # or "game"
 var extended_cards := false  # host's choice for the next game
+var want_duel := false  # a room made from this screen is 1v1
+var duel := false  # the room I am in is 1v1
+var want_team := false  # a room made from this screen is 1 vs All
+var team := false  # the room I am in is 1 vs All
 var seats: Array = []  # [{id, name, is_ai}]
 
 var _session := _token(10)  # this run of the app
@@ -103,12 +107,14 @@ func _ready() -> void:
 ## create() and join() return "" on success, or a message to show.
 func create(player_name: String) -> String:
 	_load_identity(player_name)
+	duel = want_duel
+	team = want_team
 	for attempt in 3:
 		var room := _token(6)
 		var seat := {"id": my_id, "name": my_name, "is_ai": false}
 		var reply: Dictionary = await link.rooms(HTTPClient.METHOD_POST, "", {
 			"code": room, "host_id": my_id, "state": "lobby",
-			"config": {"gameMode": "coup", "lang": "tn", "client": "godot"},
+			"config": {"gameMode": "1v1" if duel else "1vall" if team else "coup", "lang": "tn", "client": "godot"},
 			"word_obj": null, "players": [seat], "starter_player": null,
 			"timer_end_at": null, "result": null})
 		if reply.ok and not reply.rows.is_empty():
@@ -135,6 +141,8 @@ func join(player_name: String, room: String) -> String:
 	var lowered := my_name.to_lower()
 	var known := players.any(func(p): return p.id == my_id or p.name.to_lower() == lowered)
 	is_host = row.get("host_id") == my_id
+	duel = config.get("gameMode") == "1v1"
+	team = config.get("gameMode") == "1vall"
 	if is_host:
 		_restore(row, players)
 	elif row.get("state") != "lobby" and not known:
@@ -251,17 +259,25 @@ func start_game(bots: int, seconds: float) -> void:
 	if not may_run():
 		return
 	var table := seats.filter(func(s): return not s.is_ai and is_online(s.id))
-	for i in clampi(bots, 0, MAX_PLAYERS - table.size()):
+	for i in clampi(0 if duel else bots, 0, MAX_PLAYERS - table.size()):
 		table.append({"id": "ai_%d" % i, "name": BOT_NAMES[i], "is_ai": true})
-	if table.size() < 2:
+	if table.size() < (CoupGame.TEAM_MIN if team else 2) or (duel and table.size() != 2):
 		return
 	seats = table
 	_game_no += 1
 	_events.clear()
 	_away.clear()
-	game.start(seats, false, seconds, [] if extended_cards else CoupData.CLASSIC_ROLES)
-	# Only games between real people are rated.
-	if table.filter(func(s): return not s.is_ai).size() >= 2:
+	var roles: Array = [] if extended_cards else CoupData.CLASSIC_ROLES
+	if duel:
+		game.start_duel(seats, seconds, roles)
+	elif team:
+		game.start_team(seats, seconds, roles)
+	else:
+		game.start(seats, false, seconds, roles)
+	# Only games between real people are rated. 1 vs All gives fixed points per
+	# teammate, so there a single bot at the table leaves the whole game unrated.
+	var humans := table.filter(func(s): return not s.is_ai).size()
+	if humans >= 2 and (not team or humans == table.size()):
 		game.state["match"] = Account.uuid()
 	phase = "game"
 	_touch()
@@ -314,11 +330,17 @@ func _rank(delta: float) -> void:
 		function = "koul_join"
 		args.merge({"p_seat": my_id, "p_host": is_host, "p_name": my_name})
 	elif is_host and game.state.winner_id != "" and _reported != match_id:
-		function = "koul_finish"
-		var order: Array = game.state.out_order.duplicate()
-		order.append(game.state.winner_id)
-		order.reverse()
-		args["p_order"] = order.filter(func(id): return not str(id).begins_with("ai_"))
+		if game.state.has("team"):  # sides win, so there is no finishing order
+			function = "koul_finish_1vall"
+			args["p_solo"] = game.solo_id()
+			args["p_solo_won"] = game.state.winner_id == game.solo_id()
+		else:
+			# A 1v1 match is reported once, when it is over, and counts 1.75 times.
+			function = "koul_finish_1v1" if game.state.has("duel") else "koul_finish"
+			var order: Array = game.state.out_order.duplicate()
+			order.append(game.state.winner_id)
+			order.reverse()
+			args["p_order"] = order.filter(func(id): return not str(id).begins_with("ai_"))
 	elif game.state.winner_id != "" and _scored != match_id and (not is_host or _reported == match_id):
 		function = "koul_match_ratings"
 	else:
@@ -332,7 +354,7 @@ func _rank(delta: float) -> void:
 		_rank_wait = 10.0
 	elif function == "koul_join":
 		_joined = match_id
-	elif function == "koul_finish":
+	elif function.begins_with("koul_finish"):
 		_reported = match_id
 	elif reply.data is Dictionary and reply.data.done:
 		_scored = match_id
@@ -457,7 +479,11 @@ func _welcome(data: Dictionary) -> void:
 			reason = "الاسم مستعمل."
 		elif phase != "lobby":
 			reason = "اللعبة ديجا بدات"
-		elif seats.size() >= MAX_PLAYERS:
+		elif duel and not data.get("duel", false):
+			reason = "لازمك تحدّث اللعبة باش تلعب 1v1."
+		elif team and not data.get("team", false):
+			reason = "لازمك تحدّث اللعبة باش تلعب 1 ضد الكل."
+		elif seats.size() >= (2 if duel else MAX_PLAYERS):
 			reason = "الروم معبّية."
 		if reason:
 			link.send("reject", {"session": session, "reason": reason})
@@ -530,7 +556,8 @@ func _on_joined() -> void:
 
 func _hello() -> void:
 	_clock = 0.0
-	link.send("hello", {"id": my_id, "name": my_name, "session": _session})
+	# "duel" and "team" tell the host which modes this version of the game knows.
+	link.send("hello", {"id": my_id, "name": my_name, "session": _session, "duel": true, "team": true})
 
 
 func _on_message(event: String, data: Dictionary) -> void:
@@ -567,6 +594,8 @@ func _client_process(delta: float) -> void:
 			var offer: Dictionary = game.state.get(key, {})
 			if not offer.is_empty():
 				offer.time_left = maxf(0.0, offer.time_left - delta)
+		if game.between_rounds():
+			game.state.duel.time_left = maxf(0.0, game.state.duel.time_left - delta)
 	if waiting():
 		_waited += delta
 		_resend -= delta
@@ -615,6 +644,7 @@ func _apply_sync(data: Dictionary) -> void:
 		still.pending.erase("time_left")
 	for key in ["pending_estate", "pending_reactive_tax"]:
 		still.get(key, {}).erase("time_left")
+	still.get("duel", {}).erase("time_left")
 	var shape := JSON.stringify([data.phase, data.seats, still])
 	var moved := shape != _shape
 	_shape = shape

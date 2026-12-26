@@ -27,6 +27,8 @@ const SEAT_TURN := [PI / 2, 0.0, 0.0, 0.0, -PI / 2]
 const PLATES := [Vector2(820, 300), Vector2(657, 140), Vector2(417, 140), Vector2(177, 140), Vector2(12, 300)]
 const PLATE := Vector2(128, 44)
 const Fx := preload("res://scripts/ui/fx.gd")
+const DuelView := preload("res://scripts/ui/duel_view.gd")
+const TeamView := preload("res://scripts/ui/team_view.gd")
 const DRAWER_HEIGHT := 216.0
 const COLORS := {"tax": ORANGE, "assassinate": RED, "coup": RED, "steal": BLUE, "exchange": GREEN,
 	"bureaucratTax": ORANGE, "speculatorGamble": ORANGE, "invoice": BLUE, "taxAssignment": BLUE,
@@ -104,6 +106,21 @@ var _loss_pick := -1  # the card I am about to lose, show or hand over
 var _history: Array = []  # [text, kind]
 var _seen_challenge := ""
 var _hold_until := 0  # bots and the win screen wait for a reveal
+# 1v1 only.
+var _duel := false  # the offline game is 1v1
+var _want_duel := false  # the online screen makes 1v1 rooms
+var _joining := false  # the online screen asks for a code instead of making a room
+var _duel_view := DuelView.new()
+var _table_round := 0  # the round the table was built for
+var _dealt_round := 0  # the last pick screen announced
+var _ended_round := 0  # the last result held back for the cards to fall
+var _cheered_round := 0
+var _read_round := 0  # the last result I dismissed, against a bot
+# 1 vs All only.
+var _team := false  # the offline game is 1 vs All
+var _want_team := false  # the online screen makes 1 vs All rooms
+var _team_bots := 3
+var _drawn := false  # the draw has been announced for this game
 
 
 func _ready() -> void:
@@ -152,6 +169,15 @@ func _ready() -> void:
 	_world.add_child(_lamp)
 	_world.move_child(_lamp, _seats.get_index() + 1)
 	_light_whole_screen()
+	_world.add_child(_duel_view)
+	_duel_view.changed.connect(func(): _dirty = true)
+	_duel_view.picked.connect(func(pair: Array): _move(["pick", pair, game.state.duel.round]))
+	_duel_view.first_chosen.connect(func(id: String): _move(["first", id, game.state.duel.round]))
+	_duel_view.read.connect(func():
+		_read_round = game.state.duel.round
+		_dirty = true)
+	_duel_view.leave.connect(_on_menu_button)
+	_duel_view.help.connect(_open_how_to)
 	add_child(match_node)
 	game = match_node.game
 	game.blocked.connect(func():
@@ -283,7 +309,8 @@ func _open_log() -> void:
 
 func _open_how_to() -> void:
 	_close_help()
-	_show_modal(Modal.how_to(game.state.get("roles", CoupData.CLASSIC_ROLES)))
+	_show_modal(Modal.how_to(game.state.get("roles", CoupData.CLASSIC_ROLES),
+		DuelView.RULES if game.state.has("duel") else TeamView.RULES if game.is_team() else []))
 
 
 func _open_pool() -> void:
@@ -313,6 +340,9 @@ func _join_invite(room: String) -> void:
 	if not is_instance_valid(_menu):
 		return
 	var who: String = _menu.get("player_name") if _online else _menu.get("_settings").name
+	_joining = true
+	_want_duel = false  # the room decides the mode
+	_want_team = false
 	_open_online(who.strip_edges(), "", room)
 
 
@@ -349,9 +379,27 @@ func _clear_view() -> void:
 	if _menu:
 		_menu.queue_free()
 		_menu = null
+	_dirty = false
+	_clear_table()
+	if _modal:
+		_modal.queue_free()
+		_modal = null
+	_history.clear()
+	_seen_challenge = ""
+	_hold_until = 0
+	_duel_view.reset()
+	_table_round = 0
+	_dealt_round = 0
+	_ended_round = 0
+	_cheered_round = 0
+	_read_round = 0
+	_drawn = false
+
+
+## Everything drawn for one deal.
+func _clear_table() -> void:
 	_queue.clear()
 	_playing = false
-	_dirty = false
 	_header = null
 	_lamp.aim(Ambience.CENTRE, 0.0)
 	(_danger.material as ShaderMaterial).set_shader_parameter("strength", 0.0)
@@ -374,15 +422,9 @@ func _clear_view() -> void:
 	_claim = null
 	_help = null
 	_win = null
-	if _modal:
-		_modal.queue_free()
-		_modal = null
 	_eye = null
 	_peeking = false
 	_loss_pick = -1
-	_history.clear()
-	_seen_challenge = ""
-	_hold_until = 0
 	_controls_key = ""
 	_controls_kind = ""
 	_pending_key = ""
@@ -401,30 +443,51 @@ func _open_menu() -> void:
 	game.state = {}
 	var menu := StartMenu.new()
 	_menu = menu
-	menu.chosen.connect(func(player_name: String, bots: int, seconds: float, extended: bool):
+	menu.chosen.connect(func(mode: String, player_name: String, bots: int, seconds: float, extended: bool):
 		_menu = null
+		_duel = mode == "duel"
+		_team = mode == "team"
+		if _team:
+			_team_bots = bots
+		else:
+			_bots = bots
 		_extended_cards = extended
 		_player_name = player_name
-		_bots = bots
 		_turn_seconds = seconds
 		_new_game())
+	menu.online.connect(func(mode: String, player_name: String, seconds: float, extended: bool):
+		_menu = null
+		_joining = false
+		_want_duel = mode == "duel"
+		_want_team = mode == "team"
+		_extended_cards = extended
+		_turn_seconds = seconds
+		_open_online(player_name))
+	menu.join.connect(func(player_name: String, seconds: float, extended: bool):
+		_menu = null
+		_joining = true
+		_want_duel = false  # the room decides the mode
+		_want_team = false
+		_extended_cards = extended
+		_turn_seconds = seconds
+		_open_online(player_name))
 	menu.settings.connect(_open_settings)
-	menu.details.connect(func(role: String): _show_modal(Modal.card_info(role)))
+	menu.cards.connect(func(extended: bool): _show_modal(Modal.gallery(extended)))
 	menu.account.connect(func(player_name: String): _show_modal(AccountView.create(player_name)))
-	menu.how_to.connect(func(extended: bool):
+	menu.how_to.connect(func(mode: String, extended: bool):
 		var roles: Array = CoupData.CLASSIC_ROLES
 		if extended:
 			roles = []
 			for slot: Array in CoupData.ROLE_SLOTS:
 				roles.append_array(slot)
-		_show_modal(Modal.how_to(roles)))
-	_fade()
-	menu.online.connect(func(player_name: String, seconds: float, extended: bool):
-		_menu = null
-		_extended_cards = extended
-		_turn_seconds = seconds
-		_open_online(player_name))
+		var rules: Array = []
+		if mode == "duel":
+			rules = DuelView.RULES + [DuelView.RATING]
+		elif mode == "team":
+			rules = TeamView.RULES + [TeamView.RATING]
+		_show_modal(Modal.how_to(roles, rules)))
 	add_child(menu)
+	_fade()  # after the menu, so the cut from black is over it
 
 
 func _open_online(player_name: String, message := "", invite_room := "") -> void:
@@ -435,6 +498,8 @@ func _open_online(player_name: String, message := "", invite_room := "") -> void
 	_online = OnlineSession.new()
 	_online.game = game
 	_online.extended_cards = _extended_cards
+	_online.want_duel = _want_duel
+	_online.want_team = _want_team
 	add_child(_online)
 	_online.changed.connect(func(): _dirty = true)
 	_online.entered_lobby.connect(func(): _show_lobby(player_name, ""))
@@ -442,7 +507,9 @@ func _open_online(player_name: String, message := "", invite_room := "") -> void
 		_clear_view()
 		_me = _online.my_id
 		_dirty = true)
-	_online.closed.connect(func(reason: String): _open_online(player_name, reason))
+	_online.closed.connect(func(reason: String):
+		_joining = not _online.is_host  # a guest goes back to the code box
+		_open_online(player_name, reason))
 	_show_lobby(player_name, message, invite_room)
 
 
@@ -452,6 +519,7 @@ func _show_lobby(player_name: String, message: String, invite_room := "") -> voi
 	menu.session = _online
 	menu.player_name = player_name
 	menu.message = message
+	menu.joining = _joining
 	menu.invite_room = invite_room
 	menu.invite.connect(func(): _show_modal(FriendsView.create(_online.code)))
 	menu.seconds = _turn_seconds
@@ -494,10 +562,17 @@ func _leave_game() -> void:
 func _new_game() -> void:
 	_clear_view()
 	_fade()
+	var roles: Array = [] if _extended_cards else CoupData.CLASSIC_ROLES
+	if _duel:
+		game.start_duel([{"id": _me, "name": _player_name}, {"id": "bot0", "name": BOTS[0], "is_ai": true}], _turn_seconds, roles)
+		return
 	var players: Array = [{"id": _me, "name": _player_name}]
-	for i in _bots:
+	for i in _team_bots if _team else _bots:
 		players.append({"id": "bot%d" % i, "name": BOTS[i], "is_ai": true})
-	game.start(players, false, _turn_seconds, [] if _extended_cards else CoupData.CLASSIC_ROLES)
+	if _team:
+		game.start_team(players, _turn_seconds, roles)
+		return
+	game.start(players, false, _turn_seconds, roles)
 
 
 func _process(_delta: float) -> void:
@@ -506,13 +581,15 @@ func _process(_delta: float) -> void:
 	if not _playing and not _queue.is_empty():
 		_play(_queue.pop_front())
 	# Bots and timers wait for animations; online, only the host runs them.
-	match_node.set_process(not _playing and Time.get_ticks_msec() >= _hold_until and (_modal == null if _online == null else _online.may_run()))
+	match_node.set_process(not _playing and Time.get_ticks_msec() >= _hold_until and not _bot_waits() \
+		and (_modal == null if _online == null else _online.may_run()))
 	if _dirty:
 		_dirty = false
 		_redraw()
 		# Effects wait for the big animation, so the two never overlap.
 		if not _playing and _queue.is_empty():
 			_animate_changes()
+	_duel_view.tick(game.state)
 	if _header:
 		_header.text = _headline()
 		_tick_timer()
@@ -535,7 +612,7 @@ func _nudge() -> void:
 		_nudged_turn = s.turn_no
 		_audio.play("nudge")
 		return
-	if p.is_empty() or game.claimant_id() == _me:
+	if p.is_empty() or not game.may_respond(_me):
 		return
 	if _playing or Time.get_ticks_msec() < _hold_until:  # chime once the animation is over
 		return
@@ -565,7 +642,8 @@ func _tick_timer() -> void:
 		var offer: Dictionary = s.pending_estate if not s.pending_estate.is_empty() else s.pending_reactive_tax
 		left = offer.time_left
 		fraction = left / CoupData.RESPONSE_SECONDS
-		mine = game.is_alive(_me) and _me not in offer.passed and _me != offer.get("actor_id", "")
+		mine = game.is_alive(_me) and _me not in offer.passed and _me != offer.get("actor_id", "") \
+			and not game.same_side(_me, offer.get("actor_id", ""))
 	elif s.winner_id == "" and not game.is_busy():
 		left = s.turn_time_left
 		fraction = left / s.turn_seconds
@@ -593,7 +671,11 @@ func _play(key: String) -> void:
 	shade.modulate.a = 0.0
 	shade.create_tween().tween_property(shade, "modulate:a", 1.0, 0.2)
 	_stage.add_child(shade)
-	var player := SheetPlayer.create(key, false, Rect2(330, 130, 300, 280))
+	# Wide sheets (with an opponent in frame) get a wider box, so the character stays as big.
+	var info: Array = AssetLibrary.ANIMS.get(key, [1, 1, 6.0])
+	var cell := AssetLibrary.sheet(key).get_size() / Vector2(info[0], info[1])
+	var width := maxf(300.0, 280.0 * cell.x / cell.y)
+	var player := SheetPlayer.create(key, false, Rect2(480.0 - width / 2.0, 130, width, 280))
 	_stage.add_child(player)
 	UIKit.pop(player, 0.5)
 	if key == "common/coup" or key == "assassin/assassinate":
@@ -621,7 +703,11 @@ func _marked(text: String) -> String:
 func _headline() -> String:
 	var s: Dictionary = game.state
 	if s.winner_id != "":
-		return "🏆 %s ربح الطرح!" % _name(s.winner_id)
+		if s.has("team"):
+			return "🏆 %s غلب الكل!" % _name(s.winner_id) if s.winner_id == game.solo_id() else "🏆 الفريق ربح!"
+		return "🏆 %s ربح %s!" % [_name(s.winner_id), "الماتش" if s.has("duel") else "الطرح"]
+	if game.duel_phase() == "order":
+		return "%s يختار شكون يبدا" % _name(s.duel.loser)
 	if not s.pending.is_empty():
 		var p: Dictionary = s.pending
 		var who: String = game.claimant_id()
@@ -662,8 +748,22 @@ func _redraw() -> void:
 	var s: Dictionary = game.state
 	if s.is_empty():
 		return
+	var duel: Dictionary = s.get("duel", {})
+	if not duel.is_empty():
+		if duel.phase == "pick":
+			_draw_pick_screen()
+			return
+		if duel.phase == "play":
+			_duel_view.clear()
+		if _built and _table_round != duel.round:
+			_clear_table()
+		_table_round = duel.round
 	if not _built:
 		_build()
+	if s.has("team") and not _drawn:
+		_drawn = true
+		if s.turn_no == 0 and s.winner_id == "":  # not when coming back mid-game
+			_show_draw()
 	_pool.visible = s.get("mixed", false)
 	for child in _ui.get_children():
 		child.hide()
@@ -709,17 +809,67 @@ func _redraw() -> void:
 	_draw_controls()
 	_draw_win()
 	_show_deltas()
+	if not duel.is_empty() and duel.phase != "play":
+		_draw_round_result()
 
 	# the glowing frame follows whoever we are waiting on
 	_glow = null
 	_lamp.aim(Ambience.CENTRE, 0.0)
-	if s.winner_id == "":
+	if s.winner_id == "" and not game.between_rounds():
 		var turn: String = game.current_player().id
 		_lamp.aim(Vector2(480, 440) if turn == _me else SEAT_CARDS[_seat_index(turn)])
 		var rect := Rect2(12, 404, 200, 128)
 		if turn != _me:
 			rect = Rect2(PLATES[_seat_index(turn)], PLATE)
 		_glow = UIKit.panel(_ui, rect.grow(4), Color.TRANSPARENT, GOLD)
+
+
+## 1 vs All: who was drawn. Bots and timers wait until it is gone.
+func _show_draw() -> void:
+	_hold_until = Time.get_ticks_msec() + int(TeamView.INTRO_SECONDS * 1000.0)
+	_over.add_child(TeamView.intro(game, _me, func():
+		_hold_until = 0
+		_dirty = true))
+	get_tree().create_timer(TeamView.INTRO_SECONDS + 0.3).timeout.connect(func(): _dirty = true)
+
+
+## 1v1, before a round: the table stays empty while both choose.
+func _draw_pick_screen() -> void:
+	if _built:
+		_clear_table()
+	_queue.clear()
+	if _dealt_round != game.state.duel.round:
+		_dealt_round = game.state.duel.round
+		_audio.play("shuffle")
+	_duel_view.show_pick(game, _me, _online != null and _online.waiting(),
+		_online.status() if _online else "")
+
+
+## 1v1, after a round: both pairs, the score and who starts next.
+func _draw_round_result() -> void:
+	var duel: Dictionary = game.state.duel
+	if _ended_round != duel.round:  # let the last card fall before covering the table
+		_ended_round = duel.round
+		_hold_until = maxi(_hold_until, Time.get_ticks_msec() + 1400)
+		get_tree().create_timer((_hold_until - Time.get_ticks_msec()) / 1000.0 + 0.05).timeout.connect(
+			func(): _dirty = true)
+	if _playing or not _queue.is_empty() or Time.get_ticks_msec() < _hold_until:
+		_duel_view.clear()
+		return
+	_close_help()
+	if duel.phase == "order" and _cheered_round != duel.round:  # the match has its own sound
+		_cheered_round = duel.round
+		var won: bool = duel.loser != _me
+		_audio.play("win" if won else "lose")
+		Haptics.play("win" if won else "lose")
+	_duel_view.show_result(game, _me, _online != null and _online.waiting(), _bot_waits(),
+		_online.delta_of(_me) if _online else null)
+
+
+## Against a bot that lost the round: it waits until I have seen the result.
+func _bot_waits() -> bool:
+	return _online == null and game.duel_phase() == "order" and game.state.duel.loser != _me \
+		and _read_round != game.state.duel.round
 
 
 ## The parts that live as long as the table does.
@@ -758,7 +908,7 @@ func _build() -> void:
 	for i in others.size():
 		var p: Dictionary = others[i]
 		var at: int = SEAT_PICK[others.size() - 1][i]
-		var seat := Seat.create(SEAT_CARDS[at], SEAT_TURN[at])
+		var seat := Seat.create(SEAT_CARDS[at], SEAT_TURN[at], p.hand.size())
 		_seats.add_child(seat)
 		var box := Control.new()
 		box.position = PLATES[at]
@@ -769,19 +919,43 @@ func _build() -> void:
 		var title := UIKit.heading(UIKit.label(box, p.name, Rect2(0, 0, PLATE.x, 24), 20))
 		var coins := UIKit.label(box, "", Rect2(0, 20, PLATE.x, 22), 20, GOLD)
 		var note := UIKit.label(box, "", Rect2(PLATE.x - 30, -10, 40, 24), 22, Color("8df0a8"))
+		if game.is_team():  # who is with me and who I am up against
+			if p.id == game.solo_id():
+				_tag(box, "وحدو", Rect2(-8, -11, 58, 20), RED)
+			elif game.same_side(_me, p.id):
+				_tag(box, "صاحبك", Rect2(-8, -11, 58, 20), GREEN)
 		_plates[p.id] = {"seat": seat, "box": box, "name": title, "coins": coins, "shown": p.coins, "note": note}
 		UIKit.enter(box, 0.08 * i, Vector2(0, -30))
 
+	var three: bool = game.player(_me).hand.size() == 3  # 1v1: smaller, to fit side by side
 	for i in game.player(_me).hand.size():
 		var card := HandCard.new()
-		card.position = Vector2(792 - 156 * i, 354 + 8 * i)
+		card.position = Vector2.ZERO if three else Vector2(792 - 156 * i, 354 + 8 * i)
 		card.tapped.connect(_on_card.bind(i))
 		card.peek.connect(func(on: bool):
 			_peeking = on
 			_update_hand())
-		_hand.add_child(card)
+		if three:
+			# scaled by a holder, because the card animates its own scale
+			var slot := Control.new()
+			slot.position = Vector2(842 - 111 * i, 402)
+			slot.scale = Vector2.ONE * 0.74
+			slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_hand.add_child(slot)
+			slot.add_child(card)
+		else:
+			_hand.add_child(card)
 		_cards.append(card)
 		UIKit.enter(card, 0.3 + 0.15 * i, Vector2(0, 200))
+
+	if game.is_team():
+		var alone: bool = _me == game.solo_id()
+		_tag(_hud, "إنت وحدك" if alone else "في الفريق", Rect2(62, 394, 100, 21), RED if alone else GREEN)
+
+
+func _tag(parent: Control, text: String, rect: Rect2, color: Color) -> void:
+	UIKit.panel(parent, rect, color, UIKit.INK)
+	UIKit.rtl(UIKit.label(parent, text, rect, 16))
 
 
 ## The top buttons, tucked into one menu that drops down and folds away.
@@ -868,7 +1042,7 @@ func _update_seats() -> void:
 			_float("%+d" % (p.coins - plate.shown), plate.box.position + Vector2(PLATE.x / 2, 44))
 			plate.shown = p.coins
 		plate.note.text = "✓" if not pending.is_empty() and p.id in pending.passes else ""
-		var target: bool = _mode != "" and _mode != "taxRole" and alive
+		var target: bool = _mode != "" and _mode != "taxRole" and alive and not game.same_side(_me, p.id)
 		if _mode == "deflect":
 			target = target and p.id != pending.get("actor_id", "")
 		plate.seat.set_target(target)
@@ -921,6 +1095,18 @@ func _update_info() -> void:
 		lost += p.hand.filter(func(c): return c.lost).size()
 	var next: String = "إنت" if s.players[index].id == _me else UIKit.ltr(s.players[index].name)
 	_info.text = "" if s.winner_id else "بعدك: %s\nكوارط طاحو: %d" % [next, lost]
+	if s.has("team") and s.winner_id == "":  # the turn order is not the seat order
+		var after: Dictionary = s.players[game.next_index()]
+		var mates: Array = s.players.filter(func(p): return p.id != game.solo_id())
+		var standing := mates.filter(func(p): return game.is_alive(p.id)).size()
+		UIKit.rtl(_info)
+		_info.text = "بعدك: %s\n%s: %d من %d" % ["إنت" if after.id == _me else UIKit.ltr(after.name),
+			"الفريق" if _me == game.solo_id() else "فريقك", standing, mates.size()]
+	if s.has("duel"):  # with one opponent "next" says nothing; the score does
+		var foe: Dictionary = _others()[0]
+		UIKit.rtl(_info)
+		_info.text = "الجولة %d من 3\nإنت %d | %s %d" % [
+			s.duel.round, s.duel.wins[_me], UIKit.ltr(foe.name), s.duel.wins[foe.id]]
 
 
 func _update_log() -> void:
@@ -980,11 +1166,14 @@ func _draw_claim() -> void:
 
 func _draw_win() -> void:
 	var winner: String = game.state.winner_id
-	if winner == "" or _win or _playing or Time.get_ticks_msec() < _hold_until:
+	if winner == "" or _win or _playing or Time.get_ticks_msec() < _hold_until or game.state.has("duel"):
 		return
 	_win = Control.new()
 	_over.add_child(_win)
 	_win.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if game.is_team():
+		_draw_team_win()
+		return
 	var won := winner == _me
 	UIKit.panel(_win, Rect2(270, 150, 420, 220), PANEL, GOLD if won else RED)
 	var result := UIKit.heading(UIKit.label(_win, "ربحت الطرح!" if won else "%s ربح الطرح" % _name(winner), Rect2(270, 172, 420, 70), 52, GOLD))
@@ -1000,12 +1189,52 @@ func _draw_win() -> void:
 	UIKit.enter(_win, 0.2, Vector2(0, -80))
 	Haptics.play("win" if won else "lose")
 	if won:
-		for i in 40:
-			var coin := _coin(Vector2(randf_range(40, 920), randf_range(-200, -20)))
-			var fall := coin.create_tween()
-			fall.tween_interval(randf() * 0.8)
-			fall.tween_property(coin, "position:y", 560.0, randf_range(0.9, 1.6)).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-			fall.tween_callback(coin.queue_free)
+		_rain_coins()
+
+
+## 1 vs All: the winning side and the cards it has left.
+func _draw_team_win() -> void:
+	var solo := game.solo_id()
+	var solo_won: bool = game.state.winner_id == solo
+	var won := game.won(_me)
+	UIKit.panel(_win, Rect2(250, 150, 460, 220), PANEL, GOLD if won else RED)
+	var title := "الفريق ربح!"
+	if solo_won:
+		title = "غلبت الكل!" if _me == solo else "%s غلب الكل" % _name(solo)
+	elif _me == solo:
+		title = "الفريق غلبك"
+	elif won:
+		title = "ربحتو!"
+	var result := UIKit.heading(UIKit.label(_win, title, Rect2(250, 164, 460, 70), 52, GOLD))
+	UIKit.kawkab_size(result, 38)
+	UIKit.rtl(result)
+	var cards: Array = []  # [role, owner]
+	for p: Dictionary in game.state.players:
+		if (p.id == solo) == solo_won:
+			for i in game.live_indices(p):
+				cards.append([p.hand[i].type, p.id])
+	var left := 480.0 - (86.0 * cards.size() - 6.0) / 2.0
+	for i in cards.size():
+		var x := left + 86.0 * i
+		_win.add_child(SheetPlayer.create(cards[i][0] + "/idle", true, Rect2(x, 240, 80, 80)))
+		var owner: String = "إنت" if cards[i][1] == _me else _name(cards[i][1])
+		var caption := UIKit.label(_win, owner, Rect2(x - 3, 322, 86, 24), 17)
+		caption.autowrap_mode = TextServer.AUTOWRAP_OFF
+		caption.clip_text = true
+		caption.size.x = 86
+	UIKit.enter(_win, 0.2, Vector2(0, -80))
+	Haptics.play("win" if won else "lose")
+	if won:
+		_rain_coins()
+
+
+func _rain_coins() -> void:
+	for i in 40:
+		var coin := _coin(Vector2(randf_range(40, 920), randf_range(-200, -20)))
+		var fall := coin.create_tween()
+		fall.tween_interval(randf() * 0.8)
+		fall.tween_property(coin, "position:y", 560.0, randf_range(0.9, 1.6)).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		fall.tween_callback(coin.queue_free)
 
 
 ## Each player's ELO change by their name, once the server has worked it out.
@@ -1147,13 +1376,16 @@ func _fade() -> void:
 
 ## After the shout, the claimed card turns over: was it a bluff?
 func _reveal_challenge(challenge: Dictionary) -> void:
-	_hold_until = Time.get_ticks_msec() + 3300
-	get_tree().create_timer(3.4).timeout.connect(func(): _dirty = true)
 	var honest: bool = challenge.honest
+	var hold := 3300 if honest else 4700  # a caught bluff gets longer on screen
+	_hold_until = Time.get_ticks_msec() + hold
+	get_tree().create_timer((hold + 100) / 1000.0).timeout.connect(func(): _dirty = true)
 	var loser: String = challenge.challenger if honest else challenge.claimant
 	var who := func(id: String) -> String: return "إنت" if id == _me else _name(id)
 	# Good or bad for me. Watching others, catching a bluff is the good one.
 	var good: bool = loser != _me if _me in [challenge.challenger, challenge.claimant] else not honest
+	if game.is_team():  # my side losing a card is bad news even when it is not mine
+		good = loser != _me and not game.same_side(_me, loser)
 	var headline := "طلع صادق!" if honest else "كان يبلوف!"
 	if challenge.challenger == _me:
 		headline = "غلطت!" if honest else "شدّيتو يبلوف!"
@@ -1204,10 +1436,101 @@ func _reveal_challenge(challenge: Dictionary) -> void:
 	tween.tween_property(card, "scale:x", 0.0, 0.14)
 	tween.tween_callback(flip)
 	tween.tween_property(card, "scale:x", 1.0, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tween.tween_callback(verdict)
-	tween.tween_interval(1.4)
+	if honest:
+		tween.tween_callback(verdict)
+		tween.tween_interval(1.4)
+	else:
+		tween.tween_interval(0.35)  # a look at the crossed-out card first
+		tween.tween_callback(_caught.bind(box, challenge, headline, good))
+		tween.tween_interval(2.4)
 	tween.tween_property(box, "modulate:a", 0.0, 0.25)
 	tween.tween_callback(box.queue_free)
+
+
+## The moment the game is named for: a caught bluff takes over the whole screen.
+## A tap skips it, and nothing underneath can be pressed by accident meanwhile.
+func _caught(box: Control, challenge: Dictionary, headline: String, good: bool) -> void:
+	var mine: bool = challenge.claimant == _me
+	var burst := ColorRect.new()
+	burst.position = -UIKit.margin - Vector2(30, 30)  # spare edge for the shake
+	burst.size = UIKit.CANVAS + UIKit.margin * 2.0 + Vector2(60, 60)
+	burst.material = Fx.material("caught",
+		{"centre": Vector2(480, 185) - burst.position, "tint": Color("1f6b45") if good else RED})
+	burst.gui_input.connect(func(event: InputEvent):
+		if event is InputEventMouseButton and event.pressed:
+			box.queue_free())
+	box.add_child(burst)
+	Fx.animate(burst, 0.22)
+
+	# coins and cards come flying back up
+	for kind: String in ["coin", "card_back"]:
+		var spew := CPUParticles2D.new()
+		spew.texture = AssetLibrary.ui(kind)
+		spew.position = Vector2(480, 250)
+		spew.one_shot = true
+		spew.explosiveness = 0.85
+		spew.amount = 45 if kind == "coin" else 16
+		spew.lifetime = 1.8
+		spew.direction = Vector2.UP
+		spew.spread = 75.0
+		spew.initial_velocity_min = 320.0
+		spew.initial_velocity_max = 680.0
+		spew.gravity = Vector2(0, 900)
+		spew.angular_velocity_min = -360.0
+		spew.angular_velocity_max = 360.0
+		spew.scale_amount_min = 2.0
+		spew.scale_amount_max = 4.0
+		box.add_child(spew)
+		spew.emitting = true
+
+	# the card they claimed, struck out
+	var claimed := TextureRect.new()
+	claimed.texture = AssetLibrary.icon(challenge.role)
+	claimed.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	claimed.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	claimed.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	claimed.position = Vector2(66, 110)
+	claimed.size = Vector2(128, 146)
+	claimed.pivot_offset = claimed.size / 2
+	claimed.rotation = -0.16
+	box.add_child(claimed)
+	UIKit.heading(UIKit.label(claimed, "✗", Rect2(0, 0, 128, 146), 150, Color("ff3a28")))
+
+	var word := UIKit.heading(UIKit.label(box, "بوّع!", Rect2(180, 50, 600, 260), 210, GOLD))
+	word.add_theme_color_override("font_outline_color", UIKit.INK)
+	word.add_theme_constant_override("outline_size", 28)
+	word.add_theme_color_override("font_shadow_color", RED)
+	word.add_theme_constant_override("shadow_offset_x", 9)
+	word.add_theme_constant_override("shadow_offset_y", 11)
+	word.add_theme_constant_override("shadow_outline_size", 28)
+	word.pivot_offset = word.size / 2
+	word.rotation = -0.08
+	word.scale = Vector2.ONE * 4.0
+	var slam := word.create_tween()
+	slam.tween_property(word, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	slam.tween_callback(func():
+		_shake = 22.0
+		_audio.play("caught")
+		Haptics.play("win" if good else "lose"))
+	# it heaves, as the name says
+	for squash: Vector2 in [Vector2(1.22, 0.8), Vector2(0.88, 1.15), Vector2(1.1, 0.92), Vector2.ONE]:
+		slam.tween_property(word, "scale", squash, 0.12).set_trans(Tween.TRANS_SINE)
+
+	var banner := UIKit.panel(box, Rect2(-80, 316, 1120, 84), CREAM, UIKit.INK)
+	banner.pivot_offset = banner.size / 2
+	banner.rotation = -0.035
+	var shame := "تڨبضت تبوّع!" if mine else "%s تڨبض يبوّع!" % UIKit.ltr(_name(challenge.claimant))
+	var line := UIKit.rtl(UIKit.heading(UIKit.label(banner, shame, Rect2(80, 0, 960, 82), 62, UIKit.INK)))
+	UIKit.kawkab_size(line, 52)
+	banner.position.x = -1200.0
+	banner.create_tween().tween_property(banner, "position:x", -80.0, 0.25).set_delay(0.3) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+	var card_name: String = CoupData.CARDS[challenge.role].name
+	var detail := "قلت عندك %s وما عندكش: تخسر كارتة" % card_name if mine \
+		else "قال عندو %s وما عندوش: يخسر كارتة" % card_name
+	UIKit.rtl(UIKit.label(box, detail, Rect2(80, 420, 800, 44), 32))
+	UIKit.rtl(UIKit.label(box, headline, Rect2(80, 466, 800, 40), 28, GOLD))
 
 
 ## A challenge that went my way: the card jumps and gold bursts out of it.
@@ -1297,6 +1620,8 @@ func _fly(anim: String, from: Vector2, to: Vector2) -> void:
 
 ## Compares the table with the last look and animates whatever moved.
 func _animate_changes() -> void:
+	if not _built:
+		return
 	var now := {}
 	for p in game.state.players:
 		now[p.id] = {"coins": p.coins, "live": game.live_indices(p).size(),
@@ -1304,8 +1629,8 @@ func _animate_changes() -> void:
 	var exchanger: String = game.state.pending_exchange.get("player_id", "")
 	if _seen.is_empty():
 		for id in now:
-			_toss(BANK, _point(id), 2)
-			_fly("two_cards_draw", DECK, _point(id, true))
+			_toss(BANK, _point(id), now[id].coins if game.state.has("duel") or game.is_team() else 2)
+			_fly("card_draw" if now[id].cards.size() == 1 else "two_cards_draw", DECK, _point(id, true))
 	else:
 		var gained: Array = []
 		var paid: Array = []
@@ -1337,7 +1662,7 @@ func _animate_changes() -> void:
 	if turn != _turn:
 		_turn = turn
 		if winner:
-			_audio.play("win" if winner == _me else "lose")
+			_audio.play("win" if game.won(_me) else "lose")
 		elif turn == _me:
 			_audio.play("turn")
 			Haptics.play("turn")
@@ -1352,6 +1677,8 @@ func _draw_controls() -> void:
 	var kind := "wait"
 	if s.winner_id != "":
 		kind = "over"
+	elif game.between_rounds():
+		kind = "between"  # the round result covers the table
 	elif _playing or not game.is_alive(_me) or (_online and _online.waiting()):
 		kind = "wait"
 	elif s.pending_exchange.get("player_id", "") == _me:
@@ -1367,7 +1694,7 @@ func _draw_controls() -> void:
 	elif not s.pending_estate.is_empty() and _me not in s.pending_estate.passed:
 		kind = "estate"
 	elif not s.pending_reactive_tax.is_empty() and s.pending_reactive_tax.actor_id != _me \
-			and _me not in s.pending_reactive_tax.passed:
+			and _me not in s.pending_reactive_tax.passed and not game.same_side(_me, s.pending_reactive_tax.actor_id):
 		kind = "reactive"
 	elif _mode == "taxRole":
 		kind = "taxRole"
@@ -1399,7 +1726,10 @@ func _draw_controls() -> void:
 			else:
 				_notice("⏳ نستناو مولى الروم...")
 		"wait":
-			_notice("إنت خرجت، تفرّج" if not game.is_alive(_me) else "استنّى...")
+			var out := "إنت خرجت، تفرّج"
+			if game.is_team() and _me != game.solo_id():
+				out = "خرجت، فريقك مازال يلعب"
+			_notice(out if not game.is_alive(_me) else "استنّى...")
 		"exchange":
 			_draw_exchange()
 		"loss", "show", "give":
@@ -1535,6 +1865,8 @@ func _draw_pick(kind: String) -> void:
 	var card_name: String = CoupData.CARDS[game.player(_me).hand[_loss_pick].type].name
 	if _covered:
 		card_name = "اليمين" if _loss_pick == 0 else "اليسار"
+		if game.player(_me).hand.size() == 3:
+			card_name = ["اليمين", "الوسط", "اليسار"][_loss_pick]
 	var verb: String = {"loss": "خسّر", "show": "ورّي", "give": "أعطي"}[kind]
 	var confirm := func():
 		if _playing or (_online and _online.waiting()):
@@ -1618,7 +1950,7 @@ func _close_help() -> void:
 func _draw_responses() -> void:
 	var p: Dictionary = game.state.pending
 	var options: Array = []
-	if _me not in p.passes and game.claimant_id() != _me:
+	if _me not in p.passes and game.may_respond(_me):
 		options.append(["خليه", GREY, _move.bind(["pass", p.id])])
 	if game.can_block(_me):
 		for role in p.block_roles:
@@ -1631,7 +1963,8 @@ func _draw_responses() -> void:
 	if game.can_challenge(_me):
 		_button("تكذب!", Rect2(224, 408, 388, 60), RED, _move.bind(["challenge", p.id]), 40)
 	if options.is_empty():
-		_notice("استنّى...")
+		var who := game.claimant_id()
+		_notice("صاحبك يلعب، استنّى" if game.same_side(_me, who) else "استنّى...")
 	var width := (388.0 - 8 * (options.size() - 1)) / maxi(1, options.size())
 	for i in options.size():
 		_button(options[i][0], Rect2(224 + i * (width + 8), 476, width, 56), options[i][1], options[i][2], 20)

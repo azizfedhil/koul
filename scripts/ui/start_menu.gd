@@ -1,232 +1,322 @@
 extends Control
-## Start screen: your name, table size, turn timer and a peek at the five roles.
+## Start screen. Pick one of the three game modes, set it up in the panel under
+## the cards, then play it against bots or online. Joining by code sits apart,
+## because the room decides the mode.
 
-signal chosen(player_name: String, bots: int, seconds: float, extended: bool)
-signal online(player_name: String, seconds: float, extended: bool)
+signal chosen(mode: String, player_name: String, bots: int, seconds: float, extended: bool)
+signal online(mode: String, player_name: String, seconds: float, extended: bool)
+signal join(player_name: String, seconds: float, extended: bool)
 signal settings
-signal how_to(extended: bool)
-signal details(role: String)
+signal how_to(mode: String, extended: bool)
+signal cards(extended: bool)
 signal account(player_name: String)
 
 const SAVE := "user://menu.cfg"
-const GOLD := Color("ffc94a")
-const CREAM := Color("f3e3c0")
-const PANEL := Color("2a1d18")
-const EDGE := Color("6b4a36")
-const GREEN := Color("3a9a63")
-const ROLES := ["duke", "assassin", "captain", "contessa", "ambassador"]
+const TeamView := preload("res://scripts/ui/team_view.gd")
+const DuelView := preload("res://scripts/ui/duel_view.gd")
+const Fx := preload("res://scripts/ui/fx.gd")
+const CARD := Vector2(208, 326)
+const CARD_Y := 18.0
+const LIFT := 10.0  # how far the chosen card rises
+const DOCK_Y := 352.0
+const TIMES := [30, 60, 90]
+## Right to left, the way the screen is read. "counts" are the bot numbers on
+## offer, saved under "key"; 1v1 always has exactly one opponent.
+const MODES := {
+	"classic": {"x": 456.0, "name": "الكل ضد الكل", "about": "كل واحد على روحو", "players": "2 حتى 6 لاعبين",
+		"color": UIKit.MINT, "key": "bots", "counts": [1, 2, 3, 4, 5]},
+	"duel": {"x": 236.0, "name": DuelView.NAME, "about": "راس لراس، أحسن من 3", "players": "زوز لاعبين",
+		"color": UIKit.CHECHIA, "key": "", "counts": []},
+	"team": {"x": 16.0, "name": TeamView.NAME, "about": "واحد وحدو ضد الفريق", "players": "3 حتى 6 لاعبين",
+		"color": TeamView.PLUM, "key": "team_bots", "counts": [2, 3, 4, 5]},
+}
+## Who stands in each card's doorway, back to front: [role, place, mirrored].
+const ART := {
+	"classic": [["assassin", Rect2(12, 50, 92, 92), false], ["ambassador", Rect2(104, 50, 92, 92), true],
+		["captain", Rect2(6, 106, 100, 100), false], ["contessa", Rect2(102, 106, 100, 100), false],
+		["duke", Rect2(44, 82, 120, 124), false]],
+	"duel": [["captain", Rect2(2, 86, 120, 120), false], ["assassin", Rect2(86, 86, 120, 120), true]],
+	"team": [["speculator", Rect2(36, 18, 136, 136), false], ["duke", Rect2(8, 130, 74, 76), false],
+		["captain", Rect2(126, 130, 76, 76), true], ["contessa", Rect2(68, 136, 72, 70), false]],
+}
 
-var _settings := {"name": "", "bots": 5, "seconds": 60, "extended": false}
-var _gallery := Control.new()  # the cards along the bottom
-var _help: Label
-var _full: Button  # desktop only
+var _settings := {"name": "", "mode": "classic", "bots": 5, "team_bots": 3, "seconds": 60, "extended": false}
+var _picked := ""
+var _cards := {}  # mode -> {face, shade, arch, art}
+var _backdrop: ShaderMaterial
+var _dock: Panel
+var _notch := Polygon2D.new()  # ties the panel to the chosen card
+var _fan := Control.new()  # the little hand of cards on the gallery button
 
 
 func _ready() -> void:
-	size = Vector2(960, 540)
+	size = UIKit.CANVAS
 	var file := ConfigFile.new()
 	if file.load(SAVE) == OK:
 		for key in _settings:
 			_settings[key] = file.get_value("menu", key, _settings[key])
+	if not MODES.has(_settings.mode):
+		_settings.mode = "classic"
 
-	UIKit.floor_behind(self, Color(0.5, 0.5, 0.5))
-	var background := TextureRect.new()
-	background.texture = AssetLibrary.table()
-	background.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	background.size = size
-	background.modulate = Color(0.5, 0.5, 0.5)
-	add_child(background)
+	_backdrop = UIKit.tiles(self, MODES[_settings.mode].color)
+	_build_side()
+	var order := 0
+	for mode: String in MODES:
+		_build_card(mode, 0.05 + 0.07 * order)
+		order += 1
+	_dock = UIKit.panel(self, Rect2(16, DOCK_Y, 648, 172))
+	_notch.polygon = PackedVector2Array([Vector2(-16, 1), Vector2(0, -13), Vector2(16, 1)])
+	_notch.position = Vector2(MODES[_settings.mode].x + CARD.x / 2.0, DOCK_Y)
+	add_child(_notch)
+	_select(_settings.mode)
+	UIKit.enter(_dock, 0.18)
 
+
+## The logo, my name, joining a room, the cards, and the small buttons.
+func _build_side() -> void:
 	var logo := TextureRect.new()
 	logo.texture = AssetLibrary.ui("logo")
 	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	logo.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	logo.position = Vector2(540, -300)
-	logo.size = Vector2(380, 288)
+	logo.position = Vector2(684, 6)
+	logo.size = Vector2(264, 242)
+	var look := Fx.material("logo", {"box": logo.size})
+	logo.material = look
+	logo.gui_input.connect(func(event: InputEvent):
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			Haptics.play("select")
+			logo.create_tween().tween_method(func(value: float): look.set_shader_parameter("poke", value), 1.0, 0.0, 0.7))
 	add_child(logo)
-	logo.pivot_offset = logo.size / 2
-	var intro := logo.create_tween()
-	intro.tween_property(logo, "position:y", 14.0, 0.6).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	intro.tween_callback(func():
-		var bob := logo.create_tween().set_loops().set_trans(Tween.TRANS_SINE)
-		bob.tween_property(logo, "position:y", 22.0, 1.8)
-		bob.tween_property(logo, "position:y", 14.0, 1.8))
+	UIKit.enter(logo, 0.1, Vector2(0, -60))
 
-	var panel := Panel.new()
-	panel.position = Vector2(60, 24)
-	panel.size = Vector2(440, 318)
-	panel.add_theme_stylebox_override("panel", _style(PANEL, EDGE))
-	add_child(panel)
-
-	_label(panel, "اسمك", Rect2(280, 12, 130, 48), 26, CREAM)
 	var name_box := LineEdit.new()
-	name_box.position = Vector2(32, 12)
-	name_box.size = Vector2(230, 48)
+	name_box.position = Vector2(688, 256)
+	name_box.size = Vector2(256, 46)
 	name_box.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	name_box.placeholder_text = "إنت"
+	name_box.placeholder_text = "اكتب اسمك"
 	name_box.max_length = 12
 	name_box.text = _settings.name
 	name_box.text_changed.connect(func(text: String): _settings.name = text)
-	panel.add_child(name_box)
-	_stepper(panel, "الخصوم", "bots", [1, 2, 3, 4, 5], 66)
-	_stepper(panel, "وقت الدور", "seconds", [30, 60, 90], 120)
-	_card_switch(panel, 174)
-	UIKit.size_text(_button(panel, "انافا", Rect2(32, 236, 232, 68), GREEN, _start.bind(false)), 40)
-	UIKit.size_text(_button(panel, "اونلاين", Rect2(276, 236, 132, 68), Color("2f7fd1"), _start.bind(true)), 30)
+	name_box.focus_exited.connect(_save)
+	add_child(name_box)
 
-	UIKit.enter(panel, 0.05, Vector2(-60, 0))
-	var desktop := OS.has_feature("pc")
-	UIKit.button(self, "حسابي", Rect2(856, 8, 96, 34), UIKit.SLATE, func(): account.emit(_settings.name), 20)
-	UIKit.button(self, "الإعدادات", Rect2(528, 310, 120, 38) if desktop else Rect2(562, 310, 150, 38),
-		UIKit.SLATE, settings.emit, 22)
-	UIKit.button(self, "كيفاش تلعب؟", Rect2(792, 310, 142, 38) if desktop else Rect2(724, 310, 176, 38),
-		UIKit.AMBER, func(): how_to.emit(_settings.extended), 22)
-	if desktop:
-		_full = UIKit.button(self, "", Rect2(658, 310, 124, 38), UIKit.MINT, func():
-			Haptics.fullscreen = not Haptics.fullscreen
-			Haptics.save_prefs()
-			Haptics.apply_window(), 20)
+	UIKit.button(self, "عندك كود روم؟ ادخل", Rect2(688, 310, 256, 46), UIKit.SIDI_BLUE, func():
+		var who: String = _settings.name.strip_edges()
+		_leave(func(): join.emit(who, float(_settings.seconds), _settings.extended)), 24)
 
-	_help = _label(self, "", Rect2(20, 494, 920, 44), 18, CREAM)
-	_gallery.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_gallery)
-	_draw_gallery()
+	var gallery := UIKit.button(self, "", Rect2(688, 364, 256, 82), UIKit.WALNUT,
+		func(): cards.emit(_settings.extended))
+	_fan.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gallery.add_child(_fan)
+	UIKit.heading(UIKit.label(gallery, "الكوارط", Rect2(170, 0, 80, 76), 28, UIKit.BRASS))
+	_draw_fan()
+
+	UIKit.button(self, "كيفاش تلعب؟", Rect2(688, 454, 256, 34), UIKit.AMBER,
+		func(): how_to.emit(_picked, _settings.extended), 22)
+	UIKit.button(self, "حسابي", Rect2(688, 494, 124, 34), UIKit.SLATE,
+		func(): account.emit(_settings.name), 20)
+	UIKit.button(self, "الإعدادات", Rect2(820, 494, 124, 34), UIKit.SLATE, settings.emit, 20)
 
 
-## Follows the setting, which F11 and the settings window can change too.
-func _process(_delta: float) -> void:
-	if _full:
-		_full.text = "صغّر الشاشة" if Haptics.fullscreen else "شاشة كاملة"
+## Five faces from the deck in play; with extra cards on they are a random five.
+func _draw_fan() -> void:
+	for child in _fan.get_children():
+		child.hide()
+		child.queue_free()
+	var roles: Array = CoupData.CLASSIC_ROLES.duplicate()
+	if _settings.extended:
+		roles = CoupData.ROLE_SLOTS.map(func(slot: Array): return slot.pick_random())
+	for i in roles.size():
+		var icon := TextureRect.new()
+		icon.texture = AssetLibrary.icon(roles[i])
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.position = Vector2(14 + 27 * i, 13 + absi(i - 2) * 3)
+		icon.size = Vector2(46, 52)
+		icon.pivot_offset = Vector2(23, 52)
+		icon.rotation = (i - 2) * 0.1
+		_fan.add_child(icon)
 
 
-## Extra cards on: each place in the deck gets one of its column, picked per game.
-func _card_switch(panel: Control, y: float) -> void:
-	_label(panel, "كوارط زايدة", Rect2(280, y, 130, 48), 24, CREAM)
-	var button := _button(panel, "", Rect2(32, y, 230, 48), EDGE, Callable())
+func _build_card(mode: String, delay: float) -> void:
+	var info: Dictionary = MODES[mode]
+	# the holder makes the entrance, so the card inside is free to rise when chosen
+	var holder := Control.new()
+	holder.position = Vector2(info.x, CARD_Y)
+	holder.size = CARD
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(holder)
+	var face := UIKit.button(holder, "", Rect2(Vector2.ZERO, CARD), UIKit.WALNUT, _select.bind(mode))
+
+	var arch := ColorRect.new()
+	arch.position = Vector2(8, 8)
+	arch.size = Vector2(192, 200)
+	arch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	arch.material = Fx.material("arch", {"box": arch.size, "tint": info.color})
+	face.add_child(arch)
+	var art: Array = []
+	for part: Array in ART[mode]:
+		var actor := SheetPlayer.create(part[0] + "/idle", true, part[1])
+		actor.flip_h = part[2]
+		face.add_child(actor)
+		art.append(actor)
+	if mode == "duel":
+		UIKit.heading(UIKit.label(face, "VS", Rect2(70, 36, 68, 48), 46, UIKit.BRASS))
+
+	var title := UIKit.heading(UIKit.label(face, info.name, Rect2(4, 212, 200, 46), 38, UIKit.BRASS))
+	UIKit.kawkab_size(title, 29)
+	UIKit.rtl(UIKit.label(face, info.about, Rect2(4, 258, 200, 30), 22))
+	UIKit.rtl(UIKit.label(face, info.players, Rect2(4, 288, 200, 26), 18, UIKit.PARCHMENT.darkened(0.2)))
+
+	var shade := Panel.new()
+	shade.size = CARD
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var dim := UIKit.style(Color(UIKit.INK, 0.45), Color.TRANSPARENT, 0, 14)
+	dim.shadow_size = 0
+	shade.add_theme_stylebox_override("panel", dim)
+	face.add_child(shade)
+	UIKit.button(face, "؟", Rect2(8, 8, 34, 34), UIKit.SLATE,
+		func(): how_to.emit(mode, _settings.extended), 22)
+
+	_cards[mode] = {"face": face, "shade": shade, "arch": arch.material, "art": art}
+	UIKit.enter(holder, delay, Vector2(0, 40))
+
+
+## Only the chosen card rises, lights up and comes alive.
+func _select(mode: String) -> void:
+	if mode == _picked:
+		return
+	_picked = mode
+	_settings.mode = mode
+	var color: Color = MODES[mode].color
+	for key: String in _cards:
+		var card: Dictionary = _cards[key]
+		var on := key == mode
+		var face: Button = card.face
+		_frame(face, MODES[key].color, on)
+		for actor: SheetPlayer in card.art:
+			actor.set_process(on)
+		(card.arch as ShaderMaterial).set_shader_parameter("lit", 1.0 if on else 0.0)
+		var tween := face.create_tween().set_parallel()
+		tween.tween_property(face, "position:y", -LIFT if on else 0.0, 0.2) \
+			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tween.tween_property(card.shade, "modulate:a", 0.0 if on else 1.0, 0.15)
+	var from: Color = _backdrop.get_shader_parameter("tint")
+	create_tween().tween_method(func(value: Color): _backdrop.set_shader_parameter("tint", value), from, color, 0.35)
+	_notch.color = color.lightened(0.15)
+	create_tween().tween_property(_notch, "position:x", float(MODES[mode].x) + CARD.x / 2.0, 0.2) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_fill_dock()
+
+
+func _frame(face: Button, color: Color, on: bool) -> void:
+	var box := UIKit.style(UIKit.WALNUT, UIKit.BRASS if on else color.darkened(0.2), 6, 14)
+	if on:
+		box.set_border_width_all(4)
+		box.border_width_bottom = 8
+		box.shadow_color = Color(color.lightened(0.25), 0.6)
+		box.shadow_size = 14
+		box.shadow_offset = Vector2.ZERO
+	var hover: StyleBoxFlat = box.duplicate()
+	hover.border_color = UIKit.BRASS
+	for state in ["normal", "pressed", "hover_pressed"]:
+		face.add_theme_stylebox_override(state, box)
+	face.add_theme_stylebox_override("hover", hover)
+
+
+## The set-up for the chosen mode: opponents, turn time, extra cards, and play.
+func _fill_dock() -> void:
+	for child in _dock.get_children():
+		child.hide()
+		child.queue_free()
+	var info: Dictionary = MODES[_picked]
+	var color: Color = info.color
+	_dock.add_theme_stylebox_override("panel", UIKit.style(UIKit.WALNUT, color, 2, 12))
+
+	var counts: Array = info.counts
+	UIKit.label(_dock, "الخصم" if counts.is_empty() else "عدد البوتات", Rect2(436, 5, 200, 26), 22)
+	if counts.is_empty():
+		UIKit.panel(_dock, Rect2(436, 34, 200, 42), UIKit.INK)
+		UIKit.label(_dock, "لاعب واحد", Rect2(436, 34, 200, 42), 24)
+	else:
+		_stepper(info.key, counts)
+	_time_choice()
+	_card_switch()
+
+	# online is the main way to play, so it gets the big button and the shine
+	var play := UIKit.button(_dock, "العب اونلاين", Rect2(224, 88, 412, 70), UIKit.SIDI_BLUE, func():
+		var mode := _picked
+		var who: String = _settings.name.strip_edges()
+		_leave(func(): online.emit(mode, who, float(_settings.seconds), _settings.extended)), 40)
+	play.material = Fx.material("glint")
+	UIKit.button(_dock, "ضد بوت" if counts.is_empty() else "ضد البوتات",
+		Rect2(12, 88, 200, 70), color, _play_bots, 32)
+
+
+func _stepper(key: String, values: Array) -> void:
+	if _settings[key] not in values:
+		_settings[key] = values[-1]
+	var shown := UIKit.heading(UIKit.label(_dock, str(_settings[key]), Rect2(486, 34, 100, 42), 36, UIKit.BRASS))
+	var move := func(step: int):
+		var i := clampi(values.find(_settings[key]) + step, 0, values.size() - 1)
+		_settings[key] = values[i]
+		shown.text = str(values[i])
+	UIKit.button(_dock, "−", Rect2(436, 34, 48, 42), UIKit.EDGE, move.bind(-1), 28)
+	UIKit.button(_dock, "+", Rect2(588, 34, 48, 42), UIKit.EDGE, move.bind(1), 28)
+
+
+func _time_choice() -> void:
+	UIKit.label(_dock, "وقت الدور (ثانية)", Rect2(224, 5, 200, 26), 22)
+	var buttons: Array = []
+	var mark := func():
+		for i in buttons.size():
+			UIKit.paint(buttons[i], UIKit.AMBER if _settings.seconds == TIMES[i] else UIKit.SLATE)
+	for i in TIMES.size():
+		buttons.append(UIKit.button(_dock, str(TIMES[i]), Rect2(224 + 68 * i, 34, 64, 42), UIKit.SLATE, func():
+			_settings.seconds = TIMES[i]
+			mark.call(), 26))
+	mark.call()
+
+
+## Extra cards on: each place in the deck gets one of its family, picked per game.
+func _card_switch() -> void:
+	UIKit.label(_dock, "كوارط زايدة", Rect2(12, 5, 200, 26), 22)
+	var button := UIKit.button(_dock, "", Rect2(12, 34, 200, 42), UIKit.SLATE, Callable(), 24)
 	var draw_state := func():
 		var on: bool = _settings.extended
 		button.text = "إيه ✓" if on else "لا"
-		UIKit.paint(button, GREEN if on else UIKit.SLATE)
+		UIKit.paint(button, UIKit.MINT if on else UIKit.SLATE)
 	draw_state.call()
 	button.pressed.connect(func():
 		_settings.extended = not _settings.extended
 		Haptics.play("select")
 		draw_state.call()
-		_draw_gallery())
+		_draw_fan())
 
 
-func _draw_gallery() -> void:
-	for child in _gallery.get_children():
-		child.hide()
-		child.queue_free()
-	if _settings.extended:
-		_help.text = "كل طرح فيه 5 كوارط: وحدة من كل مجموعة. اسحب باش تشوف الكل، وانزل على كارتة باش تعرفها"
-		_draw_all_cards()
-		return
-	_help.text = "انزل على كارتة باش تعرف شنوة تعمل"
-	for i in ROLES.size():
-		var card := _role_card(_gallery, ROLES[i])
-		card.position = Vector2(112 + 150 * i, 354)
-		# Cards are dealt in one after another.
-		card.modulate.a = 0.0
-		var tween := card.create_tween()
-		tween.tween_interval(0.25 + 0.08 * i)
-		tween.tween_property(card, "modulate:a", 1.0, 0.2)
-		tween.parallel().tween_property(card, "position:y", 354.0, 0.3).from(420.0).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+func _play_bots() -> void:
+	var mode := _picked
+	var key: String = MODES[mode].key
+	var bots: int = 1 if key == "" else _settings[key]
+	var who: String = _settings.name.strip_edges()
+	_leave(func(): chosen.emit(mode, who if who else "إنت", bots, float(_settings.seconds), _settings.extended))
 
 
-## Every card at full size in a sideways strip, grouped by the place it can fill.
-func _draw_all_cards() -> void:
-	var scroll := ScrollContainer.new()
-	scroll.layout_direction = Control.LAYOUT_DIRECTION_LTR
-	scroll.position = Vector2(75, 350)
-	scroll.size = Vector2(810, 152)  # cuts a card in half, so it reads as scrollable
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.scroll_deadzone = 12  # a small wobble is still a tap
-	var bar := scroll.get_h_scroll_bar()
-	bar.add_theme_stylebox_override("scroll", UIKit.style(Color(UIKit.INK, 0.8), Color.TRANSPARENT, 0, 4))
-	for state in ["grabber", "grabber_highlight", "grabber_pressed"]:
-		bar.add_theme_stylebox_override(state, UIKit.style(UIKit.EDGE, UIKit.BRASS, 2, 4))
-	_gallery.add_child(scroll)
-	var pad := MarginContainer.new()
-	for side in ["left", "top", "right"]:
-		pad.add_theme_constant_override("margin_" + side, 4)
-	scroll.add_child(pad)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 26)
-	pad.add_child(row)
-	for slot: Array in CoupData.ROLE_SLOTS:
-		var group := HBoxContainer.new()
-		group.add_theme_constant_override("separation", 8)
-		row.add_child(group)
-		for role: String in slot:
-			var card := _role_card(group, role)
-			card.custom_minimum_size = card.size
-			card.mouse_filter = Control.MOUSE_FILTER_PASS  # so a finger can drag the strip
-
-
-func _explain(role: String) -> void:
-	Haptics.play("select")
-	if _settings.extended:  # these need more room than the line at the bottom
-		details.emit(role)
-		return
-	var data: Dictionary = CoupData.CARDS[role]
-	_help.text = "%s: %s\n%s" % [data.name, data.attack, data.defense]
-
-
-func _role_card(parent: Control, role: String) -> Button:
-	var card := _button(parent, "", Rect2(0, 0, 136, 136), PANEL, _explain.bind(role))
-	card.add_child(SheetPlayer.create(role + "/idle", true, Rect2(14, 4, 108, 104)))
-	UIKit.heading(_label(card, CoupData.CARDS[role].name, Rect2(0, 106, 136, 28), 20, GOLD))
-	return card
-
-
-func _stepper(panel: Control, title: String, key: String, values: Array, y: float) -> void:
-	_label(panel, title, Rect2(280, y, 130, 48), 26, CREAM)
-	var shown := UIKit.heading(_label(panel, str(_settings[key]), Rect2(96, y, 102, 48), 34, GOLD))
-	for step in [-1, 1]:
-		_button(panel, "−" if step < 0 else "+", Rect2(32 if step < 0 else 206, y, 56, 48), EDGE, func():
-			var i := clampi(values.find(_settings[key]) + step, 0, values.size() - 1)
-			_settings[key] = values[i]
-			shown.text = str(values[i]))
-
-
-func _start(over_network: bool) -> void:
+func _save() -> void:
 	var file := ConfigFile.new()
 	for key in _settings:
 		file.set_value("menu", key, _settings[key])
 	file.save(SAVE)
+
+
+## Fades out, then goes wherever was asked.
+func _leave(then: Callable) -> void:
+	_save()
 	mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED  # no double starts
 	var tween := create_tween()
-	tween.tween_property(self, "modulate:a", 0.0, 0.25)
+	tween.tween_property(self, "modulate:a", 0.0, 0.2)
 	tween.tween_callback(func():
-		var player_name: String = _settings.name.strip_edges()
-		if over_network:
-			online.emit(player_name, float(_settings.seconds), _settings.extended)
-		else:
-			chosen.emit(player_name if player_name else "إنت", _settings.bots, float(_settings.seconds), _settings.extended)
+		then.call()
 		queue_free())
-
-
-func _style(fill: Color, border: Color) -> StyleBoxFlat:
-	return UIKit.style(fill, border, 2, 10)
-
-
-func _label(parent: Control, text: String, rect: Rect2, font_size: int, color: Color) -> Label:
-	var label := Label.new()
-	label.text = text
-	UIKit.size_text(label, font_size)
-	label.add_theme_color_override("font_color", color)
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.position = rect.position
-	label.size = rect.size
-	label.set_meta("box", rect.size)
-	parent.add_child(label)
-	return label
-
-
-func _button(parent: Control, text: String, rect: Rect2, color: Color, on_press: Callable) -> Button:
-	return UIKit.button(parent, text, rect, color, on_press)

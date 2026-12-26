@@ -12,7 +12,7 @@ const ICON := 39.0  # width of a lost card's icon, in screen pixels
 const FADED := Color(0.62, 0.54, 0.54)  # a lost card is dimmed, like mine in the hand
 
 var _body: Sprite2D
-var _hands: Sprite2D
+var _hands: Node2D
 var _cards: Array = []
 var _card_shadows: Array = []
 var _lost: Array = [false, false]
@@ -21,27 +21,51 @@ var _out := false
 var _targeted := false
 
 
-static func create(at: Vector2, angle: float) -> Seat:
+## count is 2, 3 in a 1v1, or 1 for a teammate in 1 vs All.
+static func create(at: Vector2, angle: float, count := 2) -> Seat:
 	var seat := Seat.new()
 	seat.position = at
 	seat.rotation = angle
 	seat.scale = Vector2(PIXEL, PIXEL)
-	seat._build()
+	seat._build(count)
 	return seat
 
 
-func _build() -> void:
+func _build(count: int) -> void:
 	# Shadows always fall down and to the right, however the seat is turned.
 	var fall := Vector2(1.3, 1.3).rotated(-rotation)
 	_add(AssetLibrary.ui("silhouette"), -ANCHOR + fall, false).modulate = SHADOW
 	_body = _add(AssetLibrary.ui("silhouette"), -ANCHOR, false)
-	for x in [-5.0, 5.0]:
+	var spread: Array = [-9.0, 0.0, 9.0] if count == 3 else [0.0] if count == 1 else [-5.0, 5.0]
+	_lost.resize(count)
+	_lost.fill(false)
+	for x in spread:
 		var shadow := _add(AssetLibrary.ui("card_back"), Vector2(x, 0) + fall, true)
 		shadow.modulate = SHADOW
 		_card_shadows.append(shadow)
-	for x in [-5.0, 5.0]:
+	for x in spread:
 		_cards.append(_add(AssetLibrary.ui("card_back"), Vector2(x, 0), true))
-	_hands = _add(AssetLibrary.ui("hands"), -ANCHOR, false)
+	if count == 1:
+		_hands = _close_hands()
+	else:
+		_hands = _add(AssetLibrary.ui("hands"), -ANCHOR, false)
+
+
+## Each half of the hands moved inward, so both still hold a single card.
+func _close_hands() -> Node2D:
+	var hands := Node2D.new()
+	add_child(hands)
+	var texture := AssetLibrary.ui("hands")
+	var half := Vector2(texture.get_width() / 2.0, texture.get_height())
+	for side in 2:
+		var sprite := Sprite2D.new()
+		sprite.texture = texture
+		sprite.centered = false
+		sprite.region_enabled = true
+		sprite.region_rect = Rect2(Vector2(half.x * side, 0), half)
+		sprite.position = -ANCHOR + Vector2(5.0 if side == 0 else half.x - 5.0, 0)
+		hands.add_child(sprite)
+	return hands
 
 
 func _add(texture: Texture2D, at: Vector2, centered: bool) -> Sprite2D:
@@ -99,6 +123,10 @@ func _expose(index: int, role: String) -> void:
 	var apart := 7.0 if is_zero_approx(rotation) else 8.0
 	var mark := Node2D.new()
 	mark.position = Vector2(-apart if index == 0 else apart, 1.5)
+	if _cards.size() == 3:
+		mark.position.x = 13.0 * (index - 1)
+	elif _cards.size() == 1:
+		mark.position.x = 0.0
 	mark.rotation = -rotation  # upright on the side seats too
 	mark.scale = Vector2(0.0, 1.0 / PIXEL)  # inside, one unit is one screen pixel
 	add_child(mark)

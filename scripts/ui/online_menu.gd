@@ -5,6 +5,7 @@ signal back
 signal settings
 signal invite
 
+const TeamView := preload("res://scripts/ui/team_view.gd")
 const GOLD := Color("ffc94a")
 const CREAM := Color("f3e3c0")
 const PANEL := Color("2a1d18")
@@ -17,6 +18,7 @@ var player_name := ""
 var seconds := 60.0
 var message := ""
 var invite_room := ""  # set when I accepted an invite
+var joining := false  # ask for a code, rather than make a room
 var _code := ""
 var _bots := 0
 var _busy := false
@@ -34,17 +36,12 @@ func _ready() -> void:
 func _draw_menu() -> void:
 	for child in get_children():
 		child.queue_free()
-	UIKit.floor_behind(self, Color(0.5, 0.5, 0.5))
-	var background := TextureRect.new()
-	background.texture = AssetLibrary.table()
-	background.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	background.size = size
-	background.modulate = Color(0.5, 0.5, 0.5)
-	add_child(background)
+	var tint := _mode_color()
+	UIKit.tiles(self, tint)
 	var panel := Panel.new()
 	panel.position = Vector2(230, 20)
 	panel.size = Vector2(500, 500)
-	panel.add_theme_stylebox_override("panel", _style(PANEL, EDGE))
+	panel.add_theme_stylebox_override("panel", _style(PANEL, tint))
 	add_child(panel)
 	_button("الإعدادات", Rect2(820, 12, 128, 38), UIKit.SLATE, settings.emit)
 	if session.code == "":
@@ -53,15 +50,42 @@ func _draw_menu() -> void:
 		_draw_lobby()
 
 
+## The colour of the mode, as on the start menu; blue until a code's room is known.
+func _mode_color() -> Color:
+	var in_room := session.code != ""
+	if not in_room and joining:
+		return UIKit.SIDI_BLUE
+	if session.team if in_room else session.want_team:
+		return TeamView.PLUM
+	if session.duel if in_room else session.want_duel:
+		return UIKit.CHECHIA
+	return UIKit.MINT
+
+
 func _draw_entry() -> void:
-	UIKit.heading(_label("اونلاين", 40, 48, GOLD))
-	var name_box := _field(player_name, "اسمك", 120, 12)
+	var title := "ادخل روم"
+	if not joining:
+		var mode := "الكل ضد الكل"
+		if session.want_team:
+			mode = TeamView.NAME
+		elif session.want_duel:
+			mode = "\u200E1v1\u200E"
+		title = "%s اونلاين" % mode
+	UIKit.rtl(UIKit.heading(_label(title, 40, 52, GOLD)))
+	var name_box := _field(player_name, "اسمك", 124, 12)
 	name_box.text_changed.connect(func(text: String): player_name = text)
-	var code_box := _field(_code, "كود الغرفة", 190, 6)
-	code_box.text_changed.connect(func(text: String): _code = text)
-	_button("ادخل", Rect2(280, 270, 180, 64), BLUE, _enter.bind(false)).disabled = _busy
-	_button("اعمل روم", Rect2(500, 270, 180, 64), GREEN, _enter.bind(true)).disabled = _busy
-	_label("استنّى..." if _busy else message, 350, 60, CREAM)
+	if joining:
+		var code_box := _field(_code, "كود الغرفة", 190, 6)
+		code_box.text_changed.connect(func(text: String): _code = text)
+		_button("ادخل", Rect2(330, 262, 300, 72), BLUE, _enter.bind(false)).disabled = _busy
+	else:
+		_button("اعمل روم", Rect2(330, 200, 300, 96), GREEN, _enter.bind(true)).disabled = _busy
+		var to_join := func():
+			joining = true
+			message = ""
+			_draw_menu()
+		_button("عندي كود روم", Rect2(380, 312, 200, 40), BLUE, to_join).disabled = _busy
+	_label("استنّى..." if _busy else message, 366, 56, CREAM)
 	_button("ارجع", Rect2(380, 440, 200, 56), EDGE, back.emit).disabled = _busy
 
 
@@ -81,6 +105,12 @@ func _draw_lobby() -> void:
 	if session.seats.is_empty():
 		_label("نحاولو ندخلو...", y, 32, CREAM)
 	UIKit.rtl(_label(session.status(), 310, 30, CREAM))
+	if session.duel:
+		_draw_duel_lobby()
+		return
+	if session.team:
+		_draw_team_lobby()
+		return
 	if session.is_host:
 		var humans := session.seats.filter(func(s): return session.is_online(s.id)).size()
 		_bots = clampi(_bots, 0, OnlineSession.MAX_PLAYERS - humans)
@@ -89,16 +119,62 @@ func _draw_lobby() -> void:
 			_button("−" if step < 0 else "+", Rect2(350 if step < 0 else 554, 350, 56, 44), EDGE, func():
 				_bots += step
 				_draw_menu())
-		var on := session.extended_cards
-		_button("كوارط زايدة: %s" % ("إيه ✓" if on else "لا"), Rect2(280, 474, 414, 40), GREEN if on else UIKit.SLATE, func():
-			session.extended_cards = not session.extended_cards
-			_draw_menu())
+		_cards_switch()
 		var start := _button("انافا", Rect2(280, 406, 270, 64), GREEN, func(): session.start_game(_bots, seconds))
 		start.disabled = humans + _bots < 2 or not session.may_run()
 		_button("سكّر الروم", Rect2(564, 406, 130, 64), EDGE, back.emit)
 	else:
 		_label("⏳ نستناو مولى الروم...", 360, 40, CREAM)
 		_button("اخرج", Rect2(380, 420, 200, 56), EDGE, back.emit)
+
+
+## Host only: each place in the deck gets a random card of its family.
+func _cards_switch() -> void:
+	var on := session.extended_cards
+	_button("كوارط زايدة: %s" % ("إيه ✓" if on else "لا"), Rect2(280, 474, 414, 40), GREEN if on else UIKit.SLATE, func():
+		session.extended_cards = not session.extended_cards
+		_draw_menu())
+
+
+## Two players only: no bots.
+func _draw_duel_lobby() -> void:
+	UIKit.rtl(UIKit.heading(_label("\u200E1v1\u200E: أحسن من 3 جولات", 200, 44, GOLD)))
+	if not session.is_host:
+		_label("⏳ نستناو مولى الروم...", 360, 40, CREAM)
+		_button("اخرج", Rect2(380, 420, 200, 56), EDGE, back.emit)
+		return
+	var humans := session.seats.filter(func(s): return session.is_online(s.id)).size()
+	if humans < 2:
+		_label("نستناو الخصم...", 350, 44, CREAM)
+	var start := _button("انافا", Rect2(280, 406, 270, 64), GREEN, func(): session.start_game(0, seconds))
+	start.disabled = humans != 2 or not session.may_run()
+	_button("سكّر الروم", Rect2(564, 406, 130, 64), EDGE, back.emit)
+	_cards_switch()
+
+
+## 3 to 6 players, bots allowed. Who plays alone is drawn when the game starts.
+func _draw_team_lobby() -> void:
+	if not session.is_host:
+		UIKit.rtl(UIKit.heading(_label("%s: الوحيد بالقرعة" % TeamView.NAME, 462, 30, GOLD)))
+		_label("⏳ نستناو مولى الروم...", 360, 40, CREAM)
+		_button("اخرج", Rect2(380, 410, 200, 50), EDGE, back.emit)
+		return
+	var humans := session.seats.filter(func(s): return session.is_online(s.id)).size()
+	_bots = clampi(_bots, 0, OnlineSession.MAX_PLAYERS - humans)
+	_label("بوتات: %d" % _bots, 342, 44, CREAM)
+	for step in [-1, 1]:
+		_button("−" if step < 0 else "+", Rect2(350 if step < 0 else 554, 342, 56, 44), EDGE, func():
+			_bots += step
+			_draw_menu())
+	var enough := humans + _bots >= CoupGame.TEAM_MIN
+	var note := "لازم 3 لاعبين على الأقل"
+	if enough:
+		note = "مع بوتات الـELO ما يتحسبش" if _bots > 0 or humans < 2 else "طرح بالـELO"
+	UIKit.rtl(_label("%s: %s" % [TeamView.NAME, note], 449, 24, GOLD))
+	var start := _button("انافا", Rect2(280, 390, 270, 58), GREEN, func(): session.start_game(_bots, seconds))
+	start.disabled = not enough or not session.may_run()
+	_button("سكّر الروم", Rect2(564, 390, 130, 58), EDGE, back.emit)
+	_cards_switch()
 
 
 func _enter(make: bool) -> void:

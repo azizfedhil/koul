@@ -15,17 +15,23 @@ signal challenged
 signal targeted
 signal resolved(action: String)  # an action went through
 
+## 1v1: best of three, and everything about the match lives in state.duel.
+const DUEL_WINS := 2
+const DUEL_SECONDS := 45.0  # to pick a pair, or to choose who starts
+## 1 vs All: one round, and everything about the sides lives in state.team.
+const TEAM_MIN := 3
+const TEAM_MAX := 6
+
 var state: Dictionary = {}
+## What each bot has privately seen. Kept out of state, which is sent to clients.
+var bot_memory: Dictionary = {}
 
 
 ## players: [{"id": "p1", "name": "...", "is_ai": false}, ...]
 func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
 	if players.size() < 2 or players.size() > 6:
 		return false
-	var roles: Array = forced_roles.duplicate()
-	if roles.is_empty():
-		roles = ["assassin", CoupData.CAPTAIN_FAMILY.pick_random(), "contessa",
-			CoupData.DUKE_FAMILY.pick_random(), CoupData.AMB_FAMILY.pick_random()]
+	var roles := _pick_roles(forced_roles)
 	var deck: Array = []
 	for role in roles:
 		deck.append_array([role, role, role])
@@ -34,6 +40,7 @@ func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECO
 	for p in players:
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": 2,
 			"hand": [{"type": deck.pop_back(), "lost": false}, {"type": deck.pop_back(), "lost": false}]})
+	bot_memory.clear()
 	state = {
 		"extended": extended, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
 		"turn_index": randi() % list.size(), "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
@@ -45,6 +52,212 @@ func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECO
 	_say("كل واحد بدا بزوز فلوس وزوز كوارط. التبلعيط محلول، أما \"تكذب!\" تستنى.")
 	changed.emit()
 	return true
+
+
+## The five roles of a game: the ones given, or else one random card per family.
+func _pick_roles(forced_roles: Array) -> Array:
+	if not forced_roles.is_empty():
+		return forced_roles.duplicate()
+	return ["assassin", CoupData.CAPTAIN_FAMILY.pick_random(), "contessa",
+		CoupData.DUKE_FAMILY.pick_random(), CoupData.AMB_FAMILY.pick_random()]
+
+
+# ── 1v1 ───────────────────────────────────────────────────────
+# Phases: "pick" (both choose a pair), "play" (an ordinary round), "order"
+# (the loser chooses who starts) and "done" (winner_id is the match winner).
+
+func start_duel(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
+	if players.size() != 2:
+		return false
+	var list: Array = []
+	var wins := {}
+	for p in players:
+		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": 0, "hand": []})
+		wins[p.id] = 0
+	var first := randi() % 2
+	bot_memory.clear()
+	state = {
+		"extended": false, "mixed": forced_roles.is_empty(), "roles": _pick_roles(forced_roles), "deck": [], "players": list,
+		"turn_index": first, "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
+		"bank": 50, "log": "", "winner_id": "", "out_order": [], "tax_assignments": [],
+		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
+		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
+		"next_window": 0, "turn_no": 0,
+		# picks: this round's pairs. last: the pairs of the round before, which are public.
+		"duel": {"phase": "pick", "round": 1, "wins": wins, "first": list[first].id, "loser": "",
+			"picks": {}, "last": {}, "time_left": DUEL_SECONDS},
+	}
+	changed.emit()
+	return true
+
+
+func duel_phase() -> String:
+	return state.get("duel", {}).get("phase", "")
+
+
+func between_rounds() -> bool:
+	return duel_phase() in ["pick", "order"]
+
+
+## Every pair this player may take now: not the one they took last round.
+func legal_pairs(id: String) -> Array:
+	var roles: Array = state.roles
+	var out: Array = []
+	for i in roles.size():
+		for j in range(i + 1, roles.size()):
+			if not is_repeat(id, [roles[i], roles[j]]):
+				out.append([roles[i], roles[j]])
+	return out
+
+
+func is_repeat(id: String, pair: Array) -> bool:
+	var last: Array = state.duel.last.get(id, [])
+	return last.size() == 2 and pair.size() == 2 and pair[0] in last and pair[1] in last
+
+
+func pick_pair(id: String, pair: Array, round_no: int) -> bool:
+	if duel_phase() != "pick" or round_no != state.duel.round or player(id).is_empty() \
+			or state.duel.picks.has(id) or pair.size() != 2 or not pair.all(func(r): return r is String and r in state.roles) \
+			or pair[0] == pair[1] or is_repeat(id, pair):
+		return false
+	state.duel.picks[id] = pair.duplicate()
+	if state.duel.picks.size() == state.players.size():
+		_deal_round()
+	changed.emit()
+	return true
+
+
+## Each hand is the chosen pair plus one card of a third set; the rest of that set is the deck.
+func _deal_round() -> void:
+	var duel: Dictionary = state.duel
+	var spare: Array = state.roles.duplicate()
+	spare.shuffle()
+	for i in state.players.size():
+		var p: Dictionary = state.players[i]
+		var cards: Array = duel.picks[p.id] + [spare.pop_back()]
+		cards.shuffle()  # so a card's place says nothing about where it came from
+		p.hand = cards.map(func(c): return {"type": c, "lost": false})
+		p.coins = 1 if p.id == duel.first else 2
+		if p.id == duel.first:
+			state.turn_index = i
+	state.deck = spare
+	state.bank = 50 - 3
+	state.out_order = []
+	state.tax_assignments = []  # a tax does not outlive its round
+	state.claims = {}  # new hands
+	state.denied = {}
+	bot_memory.clear()
+	state.turn_no += 1  # keeps counting across rounds, so old clicks stay old
+	state.turn_time_left = state.turn_seconds
+	duel.phase = "play"
+	_say("الجولة %d بدات. %s يبدا بفلوس واحد، والثاني بزوز." % [duel.round, player(duel.first).name])
+
+
+func _end_round(winner_id: String) -> void:
+	var duel: Dictionary = state.duel
+	duel.wins[winner_id] += 1
+	duel.last = duel.picks.duplicate(true)
+	for p in state.players:
+		if p.id != winner_id:
+			duel.loser = p.id
+	if duel.wins[winner_id] >= DUEL_WINS:
+		duel.phase = "done"
+		state.winner_id = winner_id
+		_say("🏆 %s ربح الماتش!" % player(winner_id).name, "good")
+	else:
+		duel.phase = "order"
+		duel.time_left = DUEL_SECONDS
+		_say("%s ربح الجولة %d." % [player(winner_id).name, duel.round], "good")
+
+
+## The loser of a round says who starts the next one.
+func choose_first(id: String, first_id: String, round_no: int) -> bool:
+	if duel_phase() != "order" or round_no != state.duel.round or id != state.duel.loser or player(first_id).is_empty():
+		return false
+	var duel: Dictionary = state.duel
+	duel.first = first_id
+	duel.round += 1
+	duel.picks = {}
+	duel.phase = "pick"
+	duel.time_left = DUEL_SECONDS
+	for i in state.players.size():
+		state.players[i].hand = []
+		state.players[i].coins = 0
+		if state.players[i].id == first_id:
+			state.turn_index = i
+	changed.emit()
+	return true
+
+
+## Makes a random legal choice for a player who owes one between rounds.
+func _auto_duel(id: String) -> bool:
+	if duel_phase() == "pick":
+		return not state.duel.picks.has(id) and pick_pair(id, legal_pairs(id).pick_random(), state.duel.round)
+	return choose_first(id, state.players.pick_random().id, state.duel.round)
+
+
+# ── 1 vs All ──────────────────────────────────────────────────
+# A player picked at random (the "solo") has two cards and one coin. Everyone
+# else is one team, with one card each. The solo plays after every teammate:
+# solo, mate 1, solo, mate 2, ... Teammates only ever act against the solo, so
+# no card or coin can pass between them and none can look at another's card.
+
+func start_team(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
+	if players.size() < TEAM_MIN or players.size() > TEAM_MAX:
+		return false
+	var roles := _pick_roles(forced_roles)
+	var deck: Array = []
+	for role in roles:
+		deck.append_array([role, role, role])
+	deck.shuffle()
+	var solo := randi() % players.size()
+	var list: Array = []
+	var coins := 0
+	for i in players.size():
+		var p: Dictionary = players[i]
+		var hand: Array = []
+		for n in 2 if i == solo else 1:
+			hand.append({"type": deck.pop_back(), "lost": false})
+		var start_coins := 1 if i == solo else 2
+		coins += start_coins
+		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": start_coins, "hand": hand})
+	bot_memory.clear()
+	state = {
+		"extended": false, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
+		"turn_index": solo, "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
+		"bank": 50 - coins, "log": "", "winner_id": "", "out_order": [], "tax_assignments": [],
+		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
+		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
+		"next_window": 0, "turn_no": 0,
+		# last: the seat of the teammate who played most recently
+		"team": {"solo": list[solo].id, "last": solo},
+	}
+	_say("القرعة خرجت: %s وحدو ضد الكل!" % list[solo].name)
+	changed.emit()
+	return true
+
+
+func is_team() -> bool:
+	return state.has("team")
+
+
+func solo_id() -> String:
+	return state.get("team", {}).get("solo", "")
+
+
+## Two different players of the team. Always false outside 1 vs All.
+func same_side(a: String, b: String) -> bool:
+	return is_team() and a != "" and b != "" and a != b and a != solo_id() and b != solo_id()
+
+
+## The living players this one may act against.
+func foes(id: String) -> Array:
+	return alive_players().filter(func(p): return p.id != id and not same_side(id, p.id))
+
+
+## Whether this player is on the winning side of a finished game.
+func won(id: String) -> bool:
+	return state.winner_id != "" and (state.winner_id == id or same_side(id, state.winner_id))
 
 
 # ── Queries ───────────────────────────────────────────────────
@@ -85,6 +298,8 @@ func thresholds() -> Dictionary:
 
 ## True while something is waiting for a player's answer.
 func is_busy() -> bool:
+	if between_rounds():
+		return true
 	for key in ["pending", "pending_loss", "pending_exchange", "pending_estate",
 			"pending_reactive_tax", "pending_inspect", "pending_jester", "pending_share"]:
 		if not state[key].is_empty():
@@ -175,7 +390,19 @@ func claimant_id() -> String:
 
 func responders() -> Array:
 	var claimant := claimant_id()
-	return alive_players().filter(func(p): return p.id != claimant)
+	var list := alive_players().filter(func(p): return p.id != claimant)
+	if not is_team():
+		return list
+	# A deflection can turn an assassination on the assassin's own teammate,
+	# who is then the only one with something to say.
+	var target: String = state.pending.get("target_id", "")
+	if state.pending.get("stage", "") == "" and same_side(target, claimant):
+		return list.filter(func(p): return p.id == target)
+	return list.filter(func(p): return not same_side(p.id, claimant))
+
+
+func may_respond(id: String) -> bool:
+	return _can_respond(id, "")
 
 
 ## window_id (state.pending.id) rejects clicks meant for an earlier window.
@@ -183,7 +410,7 @@ func _can_respond(id: String, window_id: String) -> bool:
 	var p: Dictionary = state.pending
 	if p.is_empty() or (window_id != "" and window_id != p.id):
 		return false
-	return id != claimant_id() and is_alive(id)
+	return responders().any(func(r): return r.id == id)
 
 
 func can_challenge(id: String, window_id := "") -> bool:
@@ -202,7 +429,8 @@ func can_deflect(id: String) -> bool:
 	var p: Dictionary = state.pending
 	return not p.is_empty() and p.stage == "" and not p.has("queued_block") and p.action == "assassinate" and p.can_deflect \
 		and p.target_id == id and is_alive(id) and player(id).coins >= CoupData.DEFLECT_COST \
-		and alive_players().size() > 2
+		and alive_players().size() > 2 \
+		and foes(id).any(func(o): return o.id != p.actor_id)  # someone to send it to
 
 
 # ── Moves as data (UI and network) ────────────────────────────
@@ -219,7 +447,10 @@ const MOVES := {"action": [TYPE_STRING, TYPE_STRING, TYPE_INT], "pass": [TYPE_ST
 	"give": [TYPE_STRING, TYPE_INT, TYPE_INT],  # "coin"/"card", hand index
 	"share": [TYPE_ARRAY, TYPE_ARRAY, TYPE_INT],  # own indices, giver ids
 	"estate": [TYPE_BOOL, TYPE_INT],  # claim or skip
-	"reactive": [TYPE_BOOL, TYPE_INT]}  # claim or pass
+	"reactive": [TYPE_BOOL, TYPE_INT],  # claim or pass
+	# 1v1. The last value is the round.
+	"pick": [TYPE_ARRAY, TYPE_INT],  # two roles
+	"first": [TYPE_STRING, TYPE_INT]}  # who starts
 
 
 ## Every move carries the turn or prompt it was made for, so a late or repeated
@@ -241,6 +472,8 @@ func apply(id: String, move: Array) -> bool:
 		"deflect": return deflect(id, move[1], move[2])
 		"loss": return choose_loss(id, move[1], move[2])
 		"exchange": return move[1].all(func(i): return i is int) and choose_exchange(id, move[1], move[2])
+		"pick": return pick_pair(id, move[1], move[2])
+		"first": return choose_first(id, move[1], move[2])
 	if move.back() != state.turn_no:
 		return false
 	match str(move[0]):
@@ -257,7 +490,11 @@ func apply(id: String, move: Array) -> bool:
 
 ## A safe move for someone who dropped out, so the table never stalls on them.
 func autoplay(id: String) -> bool:
-	if state.is_empty() or state.winner_id != "" or not is_alive(id):
+	if state.is_empty() or state.winner_id != "":
+		return false
+	if between_rounds():
+		return _auto_duel(id)
+	if not is_alive(id):
 		return false
 	if state.pending_loss.get("player_id", "") == id:
 		return choose_loss(id, live_indices(player(id)).pick_random())
@@ -288,8 +525,7 @@ func autoplay(id: String) -> bool:
 		return false
 	if start_action(id, "income"):
 		return true
-	var others: Array = alive_players().filter(func(o): return o.id != id)
-	return start_action(id, "coup", others.pick_random().id)
+	return start_action(id, "coup", foes(id).pick_random().id)
 
 
 # ── Turn actions ──────────────────────────────────────────────
@@ -302,7 +538,7 @@ func start_action(actor_id: String, action: String, target_id := "", tax_role :=
 	if actor.id != actor_id or not is_alive(actor_id) or not can_start(action):
 		return false
 	if action in CoupData.TARGETED:
-		if target_id == actor_id or not is_alive(target_id):
+		if target_id == actor_id or not is_alive(target_id) or same_side(actor_id, target_id):
 			return false
 	else:
 		target_id = ""
@@ -330,7 +566,8 @@ func start_action(actor_id: String, action: String, target_id := "", tax_role :=
 func _pay_role_tax(actor: Dictionary, claim: String, cost := 0) -> bool:
 	var officers: Array = []
 	for tax in state.tax_assignments:
-		if tax.role == claim and tax.officer_id != actor.id and is_alive(tax.officer_id):
+		if tax.role == claim and tax.officer_id != actor.id and is_alive(tax.officer_id) \
+				and not same_side(tax.officer_id, actor.id):
 			officers.append(player(tax.officer_id))
 	if officers.is_empty():
 		return true
@@ -392,7 +629,8 @@ func _open_block(choice: Dictionary) -> void:
 
 
 func deflect(id: String, new_target_id: String, window_id := "") -> bool:
-	if not can_deflect(id) or (window_id != "" and window_id != state.pending.id) or not is_alive(new_target_id) or new_target_id in [id, state.pending.actor_id]:
+	if not can_deflect(id) or (window_id != "" and window_id != state.pending.id) or not is_alive(new_target_id) \
+			or new_target_id in [id, state.pending.actor_id] or same_side(id, new_target_id):
 		return false
 	if not _pay_role_tax(player(id), "contessa", CoupData.DEFLECT_COST):
 		changed.emit()
@@ -419,6 +657,9 @@ func challenge(id: String, window_id := "") -> bool:
 	var role: String = p.block_role if stage == "block" else p.claim
 	state.pending = {}
 	challenged.emit()
+	if not state.has("called"):
+		state.called = {}
+	state.called[id] = state.called.get(id, 0) + 1
 	# for the reveal on screen; lives in state so online players get it too
 	state.last_challenge = {"id": p.id, "claimant": claimant.id, "challenger": challenger.id, "role": role,
 		"honest": live_indices(claimant).any(func(i): return claimant.hand[i].type == role)}
@@ -446,6 +687,10 @@ func challenge(id: String, window_id := "") -> bool:
 	else:
 		var next: Dictionary = p.next
 		_say("%s تڨبض يبوّع!" % claimant.name, "bad")
+		_forget(claimant.id, role)
+		if not state.has("lies"):
+			state.lies = {}
+		state.lies[claimant.id] = state.lies.get(claimant.id, 0) + 1
 		if stage == "block":
 			next = {"type": "apply", "pending": p}
 		elif stage == "deflect":
@@ -514,10 +759,15 @@ func _apply(p: Dictionary) -> void:
 	var actor := player(p.actor_id)
 	var target := player(p.target_id)
 	var th := thresholds()
+	if p.action in ["steal", "invoice", "assassinate", "jesterDisorder"]:
+		_note_denied(p.target_id, p.block_roles)
 	var shown: Array = {"tax": ["duke", "tax"], "steal": ["captain", "steal"], "exchange": ["ambassador", "exchange"],
 		"assassinate": ["assassin", "assassinate"], "coup": ["common", "coup"],
 		"taxAssignment": ["customsOfficer", "action"], "reactiveTax": ["customsOfficer", "action"],
-		"inquireInspect": ["inquisitor", "action"]}.get(p.action, [])
+		"inquireInspect": ["inquisitor", "action"],
+		"bureaucratTax": ["bureaucrat", "cooperation"], "speculatorGamble": ["speculator", "gamble"],
+		"invoice": ["lawyer", "invoice"], "socialistShare": ["socialist", "redistribute"],
+		"jesterDisorder": ["jester", "disorder"]}.get(p.action, [])
 	if shown:
 		action_played.emit(shown[0], shown[1])
 	match p.action:
@@ -572,12 +822,14 @@ func _apply(p: Dictionary) -> void:
 				return
 		"socialistShare":
 			state.pending_share = {"actor_id": actor.id, "choices": {},
-				"opponents": alive_players().filter(func(o): return o.id != actor.id).map(func(o): return o.id)}
+				"opponents": foes(actor.id).map(func(o): return o.id)}
 			_say("%s يوزّع بالمدير. كل لاعب يختار: يعطي فلوس أو كارطة." % actor.name)
 			return
 		"taxAssignment":
-			state.tax_assignments = state.tax_assignments.filter(func(t): return t.officer_id != actor.id)
-			state.tax_assignments.append({"role": p.tax_role, "officer_id": actor.id, "turn_index": state.turn_index})
+			# One tax per officer and one per card: a new one moves or replaces it.
+			state.tax_assignments = state.tax_assignments.filter(
+				func(t): return t.officer_id != actor.id and t.role != p.tax_role)
+			state.tax_assignments.append({"role": p.tax_role, "officer_id": actor.id})
 			_say("%s فرض ضريبة على %s. سي فلان يراقب." % [actor.name, CoupData.CARDS[p.tax_role].name], "good")
 		"reactiveTax":
 			var paid: int = mini(p.amount, target.coins)
@@ -613,7 +865,7 @@ func _apply(p: Dictionary) -> void:
 ## What happens once an interruption is over.
 func _after_loss(next: Dictionary) -> void:
 	state.pending_loss = {}
-	if alive_players().size() <= 1:
+	if _is_over():
 		_end_game()
 		return
 	# A lawyer estate claim pauses the flow; it resumes `next` afterwards.
@@ -681,6 +933,7 @@ func choose_loss(id: String, hand_index: int, prompt_id := "") -> bool:
 func _reveal(p: Dictionary, index: int) -> void:
 	p.hand[index].lost = true
 	var type: String = p.hand[index].type
+	_forget(p.id, type)
 	var out := live_indices(p).is_empty()
 	card_lost.emit(p.id, type, out)
 	_say("%s خسر %s%s" % [p.name, CoupData.CARDS[type].name, " وخرج من الطرح" if out else ""], "bad")
@@ -689,10 +942,13 @@ func _reveal(p: Dictionary, index: int) -> void:
 	state.out_order.append(p.id)
 	state.tax_assignments = state.tax_assignments.filter(func(t): return t.officer_id != p.id)
 	if p.coins > 0 and "lawyer" in state.roles:
-		state.pending_estate = {"eliminated_id": p.id, "coins": p.coins, "next": {}, "passed": [],
+		# In 1 vs All a teammate's teammates count as having passed already.
+		var barred: Array = state.players.filter(func(o): return same_side(o.id, p.id)).map(func(o): return o.id)
+		state.pending_estate = {"eliminated_id": p.id, "coins": p.coins, "next": {}, "passed": barred,
 			"time_left": CoupData.RESPONSE_SECONDS}
 		p.coins = 0
-		_say("%s خرج وعندو فلوس. أي لاعب ينجم يدعي الكبران ويطالب بالميراث!" % p.name)
+		_say("%s خرج وعندو فلوس. %s ينجم يدعي الكبران ويطالب بالميراث!" % [p.name,
+			"أي لاعب" if barred.is_empty() else "الوحيد"])
 
 
 # ── Lawyer and Customs Officer reactions ──────────────────────
@@ -738,7 +994,7 @@ func _open_reactive_tax(actor_id: String, amount: int, next: Dictionary) -> void
 ## The first player to claim wins; otherwise everyone eligible has to pass.
 func respond_reactive_tax(id: String, claim: bool) -> bool:
 	var rt: Dictionary = state.pending_reactive_tax
-	if rt.is_empty() or id == rt.actor_id or not is_alive(id) or id in rt.passed:
+	if rt.is_empty() or id == rt.actor_id or not is_alive(id) or id in rt.passed or same_side(id, rt.actor_id):
 		return false
 	if claim:
 		if not _pay_role_tax(player(id), "customsOfficer"):
@@ -752,7 +1008,7 @@ func respond_reactive_tax(id: String, claim: bool) -> bool:
 			player(id).name, player(rt.actor_id).name])
 	else:
 		rt.passed.append(id)
-		if alive_players().all(func(a): return a.id == rt.actor_id or a.id in rt.passed):
+		if foes(rt.actor_id).all(func(a): return a.id in rt.passed):
 			state.pending_reactive_tax = {}
 			_after_loss(rt.next)
 	changed.emit()
@@ -789,6 +1045,8 @@ func choose_exchange(id: String, indices: Array, prompt_id := "") -> bool:
 			state.deck.append(ex.pool[i])
 	state.deck.shuffle()
 	state.pending_exchange = {}
+	_forget(id)
+	_notes(id).deck = range(ex.pool.size()).filter(func(i): return i not in indices).map(func(i): return ex.pool[i])
 	_say("%s بدّل كوارطو مع الدكّة." % p.name, "good")
 	_next_turn()
 	changed.emit()
@@ -817,8 +1075,10 @@ func resolve_inspect(id: String, force_swap: bool) -> bool:
 			target.hand[insp.hand_index].type = state.deck.pop_back()
 			state.deck.append(old)
 			state.deck.shuffle()
+		_forget(target.id)
 		_say("%s خلّى %s يبدّل كارطتو." % [player(id).name, target.name])
 	else:
+		_notes(id).seen[target.id] = insp.card_type
 		_say("%s شاف كارطة %s وما عملش شي." % [player(id).name, target.name])
 	state.pending_inspect = {}
 	_next_turn()
@@ -848,6 +1108,10 @@ func resolve_jester(id: String, give: int, back: int) -> bool:
 	state.deck.append(pool[back])
 	state.deck.shuffle()
 	state.pending_jester = {}
+	_forget(id)
+	_forget(target.id)
+	_notes(id).seen[target.id] = pool[give]
+	_notes(id).deck = [pool[back]]
 	_say("%s عمل فوضى مع %s. الكوارط اختلطت!" % [actor.name, target.name])
 	_next_turn()
 	changed.emit()
@@ -891,6 +1155,8 @@ func resolve_share(id: String, keep_hand_indices: Array, keep_from_ids: Array) -
 		if choice.take == "card":
 			var card: Dictionary = player(opp_id).hand[choice.index]
 			slots.append(card)
+			_forget(opp_id)
+			_forget(id)
 			(kept if opp_id in keep_from_ids else unkept).append(card.type)
 	if not slots.is_empty() and kept.size() != live.size():
 		return false
@@ -922,6 +1188,15 @@ func resolve_share(id: String, keep_hand_indices: Array, keep_from_ids: Array) -
 ## Call every frame on the host. Card choices have no timer, as on the web.
 func tick(delta: float) -> void:
 	if state.is_empty() or state.winner_id != "":
+		return
+	if between_rounds():
+		state.duel.time_left -= delta
+		if state.duel.time_left <= 0.0:
+			var phase := duel_phase()
+			for p in state.players:
+				_auto_duel(p.id)
+				if duel_phase() != phase:
+					break
 		return
 	if not state.pending.is_empty():
 		state.pending.time_left -= delta
@@ -958,6 +1233,46 @@ func tick(delta: float) -> void:
 
 # ── Helpers ───────────────────────────────────────────────────
 
+## Public memory for the bots: who says they hold what, and who was caught.
+func _note_claim(id: String, role: String) -> void:
+	if not state.has("claims"):
+		state.claims = {}
+	if not state.claims.has(id):
+		state.claims[id] = {}
+	state.claims[id][role] = true
+	state.windows = state.get("windows", 0) + 1
+
+
+## A target who let an action through probably has nothing to block it with.
+func _note_denied(id: String, roles: Array) -> void:
+	if not state.has("denied"):
+		state.denied = {}
+	if not state.denied.has(id):
+		state.denied[id] = {}
+	for role in roles:
+		state.denied[id][role] = true
+
+
+func _notes(id: String) -> Dictionary:
+	if not bot_memory.has(id):
+		bot_memory[id] = {"seen": {}}
+	return bot_memory[id]
+
+
+## A claim stops meaning anything once those cards change. No role: all of them.
+func _forget(id: String, role := "") -> void:
+	for notes in bot_memory.values():
+		notes.erase("deck")  # cards have moved
+		if role == "" or notes.get("seen", {}).get(id, "") == role:
+			notes.get("seen", {}).erase(id)
+	if role == "":
+		state.get("denied", {}).erase(id)
+	var claims: Dictionary = state.get("claims", {})
+	if role == "":
+		claims.erase(id)
+	elif claims.has(id):
+		claims[id].erase(role)
+
 func _make_pending(action: String, actor_id: String, target_id: String, claim: String, blockers: Array) -> Dictionary:
 	return {"action": action, "actor_id": actor_id, "target_id": target_id, "claim": claim,
 		"block_roles": blockers, "stage": "", "passes": [], "can_deflect": true, "tax_role": "",
@@ -974,30 +1289,64 @@ func _open_window(p: Dictionary, text: String) -> void:
 	p.passes = []
 	p.time_left = CoupData.RESPONSE_SECONDS
 	state.pending = p
+	var role: String = p.block_role if p.stage == "block" else p.claim
+	if role != "":
+		_note_claim(claimant_id(), role)
 	_say(text)
 
 
-func _next_turn() -> void:
-	if alive_players().size() <= 1:
-		_end_game()
-		return
+## One player left, or in 1 vs All one side left.
+func _is_over() -> bool:
+	return alive_players().size() <= 1 or (is_team() and not is_alive(solo_id()))
+
+
+## The seat that plays after this one.
+func next_index() -> int:
+	var solo := solo_id()
 	var index: int = state.turn_index
+	if is_team():
+		if current_player().id != solo:
+			for i in state.players.size():
+				if state.players[i].id == solo:
+					return i
+		index = state.team.last
 	for n in state.players.size():
 		index = (index + 1) % state.players.size()
-		if not live_indices(state.players[index]).is_empty():
+		var p: Dictionary = state.players[index]
+		if p.id != solo and not live_indices(p).is_empty():
 			break
+	return index
+
+
+func _next_turn() -> void:
+	if _is_over():
+		_end_game()
+		return
+	var index := next_index()
 	state.turn_index = index
+	if is_team() and state.players[index].id != solo_id():
+		state.team.last = index
 	state.turn_no += 1
 	state.turn_time_left = state.turn_seconds
-	# A tax lasts until its officer's next turn.
-	state.tax_assignments = state.tax_assignments.filter(func(t): return t.turn_index != index)
 
 
 func _end_game() -> void:
+	if state.has("duel") and duel_phase() != "play":
+		return  # this round is already counted
 	for key in ["pending", "pending_loss", "pending_exchange", "pending_estate",
 			"pending_reactive_tax", "pending_inspect", "pending_jester", "pending_share"]:
 		state[key] = {}
 	var alive := alive_players()
+	if state.has("duel"):
+		_end_round(alive[0].id)
+		return
+	if is_team():
+		# winner_id is the solo, or a surviving teammate standing for the whole team
+		var solo_won := is_alive(solo_id())
+		state.winner_id = solo_id() if solo_won else alive[0].id
+		_say("🏆 %s غلب الكل!" % player(solo_id()).name if solo_won \
+			else "🏆 الفريق غلب %s!" % player(solo_id()).name, "good")
+		return
 	if not alive.is_empty():
 		state.winner_id = alive[0].id
 		_say("🏆 %s ربح الطرح!" % alive[0].name, "good")
@@ -1008,6 +1357,8 @@ func _prove_and_replace(p: Dictionary, role: String) -> void:
 		if p.hand[i].type == role:
 			claim_proven.emit(p.id, role)
 			_prove_and_replace_at(p, i)
+			_forget(p.id, role)
+			state.get("denied", {}).erase(p.id)  # a new card
 			return
 
 

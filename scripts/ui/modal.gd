@@ -113,9 +113,12 @@ static func history(entries: Array) -> Modal:
 	return modal
 
 
-static func how_to(roles: Array = CoupData.CLASSIC_ROLES) -> Modal:
+## extra: rules of a game mode, listed first.
+static func how_to(roles: Array = CoupData.CLASSIC_ROLES, extra: Array = []) -> Modal:
 	var modal := Modal.new("كيفاش تلعب", Rect2(160, 30, 640, 480))
 	var list := modal._scroll(Rect2(20, 60, 600, 406))
+	for rule: String in extra:
+		UIKit.rtl(_line(list, rule, 22, UIKit.BRASS))
 	for rule in ["تبقى آخر واحد عندو كوارط: هكاكا تربح.",
 			"في دورك اختار حركة. تنجم تبلوف وتقول عندك كارتة ما عندكش.",
 			"كان واحد قالك «تكذب!» وعندك الكارتة، هو يخسر كارتة. كان ما عندكش، إنت تخسر.",
@@ -132,11 +135,56 @@ static func how_to(roles: Array = CoupData.CLASSIC_ROLES) -> Modal:
 	return modal
 
 
-## One card explained: what it does and whose place it takes.
-static func card_info(role: String) -> Modal:
-	var modal := Modal.new(CoupData.CARDS[role].name, Rect2(170, 45, 620, 450))
-	modal.panel.add_child(SheetPlayer.create(role + "/idle", true, Rect2(246, 54, 128, 128)))
-	_describe(modal._scroll(Rect2(24, 190, 572, 246)), role)
+## Every card in the deck, each family in its own colour. Tapping one explains it.
+static func gallery(extended: bool) -> Modal:
+	var modal := Modal.new("الكوارط", Rect2(60, 18, 840, 504))
+	var list := modal._scroll(Rect2(20, 376, 800, 118))
+	var colors := [UIKit.AMBER, UIKit.SLATE, UIKit.SIDI_BLUE, UIKit.CHECHIA, UIKit.MINT]  # by place in the deck
+	var cards: Array = []  # [role, colour]
+	for place: int in [0, 2, 4, 1, 3]:  # this order keeps each family on one row of six
+		for role: String in CoupData.ROLE_SLOTS[place]:
+			if extended or role in CoupData.CLASSIC_ROLES:
+				cards.append([role, colors[place]])
+
+	var buttons: Array = []
+	var explain := func(picked: int):
+		for i in buttons.size():
+			var color: Color = cards[i][1]
+			var button: Button = buttons[i]
+			UIKit.paint(button, color if i == picked else color.darkened(0.5))
+			if i == picked:
+				for state in ["normal", "hover"]:
+					button.add_theme_stylebox_override(state, UIKit.style(color, UIKit.BRASS, 6))
+		for line in list.get_children():
+			line.hide()
+			line.queue_free()
+		var role: String = cards[picked][0]
+		UIKit.heading(_line(list, CoupData.CARDS[role].name, 28, UIKit.BRASS))
+		_describe(list, role)
+
+	var per_row := 6 if extended else cards.size()
+	var left := (840.0 - (per_row * 136 - 8)) / 2.0
+	var top := 58.0 if extended else 131.0
+	for i in cards.size():
+		var role: String = cards[i][0]
+		var column := per_row - 1 - i % per_row  # the first card is on the right
+		var card := UIKit.button(modal.panel, "", Rect2(left + 136 * column, top + 146 * (i / per_row), 128, 140),
+			UIKit.WALNUT, explain.bind(i))
+		var icon := TextureRect.new()
+		icon.texture = AssetLibrary.icon(role)
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.position = Vector2(20, 6)
+		icon.size = Vector2(88, 101)
+		card.add_child(icon)
+		UIKit.label(card, CoupData.CARDS[role].name, Rect2(0, 108, 128, 26), 20)
+		buttons.append(card)
+	if extended:
+		UIKit.rtl(UIKit.label(modal.panel, "نفس اللون = نفس البلاصة: كل طرح فيه كارتة واحدة من كل لون",
+			Rect2(20, 348, 800, 24), 19, UIKit.BRASS))
+	explain.call(0)
 	return modal
 
 

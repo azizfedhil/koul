@@ -28,6 +28,7 @@ static func create(key: String, loop: bool, box: Rect2) -> SheetPlayer:
 		node._fps = info[2]
 		node._atlas = AtlasTexture.new()
 		node._atlas.atlas = sheet
+		node._atlas.filter_clip = true  # no bleed from the neighbouring frame
 		node._atlas.region = Rect2(Vector2.ZERO, sheet.get_size() / Vector2(info[0], info[1]))
 		node.texture = node._atlas
 		node.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
