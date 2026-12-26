@@ -13,7 +13,6 @@ const AWAY_SECONDS := 25.0  # then the host plays safe moves for a dropped playe
 const SYNC_SECONDS := 3.0
 const SILENT_SECONDS := 8.0
 const BOT_NAMES := ["سامي", "ياسين", "كريم", "مريم", "ليلى"]
-const ROLES := ["assassin", "captain", "contessa", "duke", "ambassador"]
 const ROOM_CLOSED := "الروم تسكّرت."
 
 var game: CoupGame  # set before adding to the tree
@@ -23,6 +22,7 @@ var my_id := ""
 var my_name := ""
 var is_host := false
 var phase := "lobby"  # or "game"
+var extended_cards := false  # host's choice for the next game
 var seats: Array = []  # [{id, name, is_ai}]
 
 var _session := _token(10)  # this run of the app
@@ -252,7 +252,7 @@ func start_game(bots: int, seconds: float) -> void:
 	_game_no += 1
 	_events.clear()
 	_away.clear()
-	game.start(seats, false, seconds, ROLES)
+	game.start(seats, false, seconds, [] if extended_cards else CoupData.CLASSIC_ROLES)
 	phase = "game"
 	_touch()
 	started.emit()
@@ -502,6 +502,10 @@ func _client_process(delta: float) -> void:
 			game.state.pending.time_left = maxf(0.0, game.state.pending.time_left - delta)
 		elif not game.is_busy():
 			game.state.turn_time_left = maxf(0.0, game.state.turn_time_left - delta)
+		for key in ["pending_estate", "pending_reactive_tax"]:
+			var offer: Dictionary = game.state.get(key, {})
+			if not offer.is_empty():
+				offer.time_left = maxf(0.0, offer.time_left - delta)
 	if waiting():
 		_waited += delta
 		_resend -= delta
@@ -548,6 +552,8 @@ func _apply_sync(data: Dictionary) -> void:
 	still.erase("turn_time_left")
 	if still.has("pending"):
 		still.pending.erase("time_left")
+	for key in ["pending_estate", "pending_reactive_tax"]:
+		still.get(key, {}).erase("time_left")
 	var shape := JSON.stringify([data.phase, data.seats, still])
 	var moved := shape != _shape
 	_shape = shape

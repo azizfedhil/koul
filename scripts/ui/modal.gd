@@ -11,7 +11,7 @@ func _init(title: String, box: Rect2) -> void:
 	size = Vector2(960, 540)
 	var shade := ColorRect.new()
 	shade.color = Color(0, 0, 0, 0.72)
-	shade.size = size
+	UIKit.full_screen(shade)
 	shade.gui_input.connect(func(event: InputEvent):
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			close())
@@ -109,11 +109,11 @@ static func history(entries: Array) -> Modal:
 			color = Color("ff9a88")
 		elif entries[i][1] == "good":
 			color = Color("9be8b4")
-		_line(list, entries[i][0], 20, color)
+		UIKit.rtl(_line(list, entries[i][0], 20, color))
 	return modal
 
 
-static func how_to() -> Modal:
+static func how_to(roles: Array = CoupData.CLASSIC_ROLES) -> Modal:
 	var modal := Modal.new("كيفاش تلعب", Rect2(160, 30, 640, 480))
 	var list := modal._scroll(Rect2(20, 60, 600, 406))
 	for rule in ["تبقى آخر واحد عندو كوارط: هكاكا تربح.",
@@ -122,11 +122,57 @@ static func how_to() -> Modal:
 			"كي يوصلو عندك 10 فلوس، لازمك تعمل Coup.",
 			"شدّ على أي حركة باش تعرف شنوة تعمل."]:
 		_line(list, rule, 22, UIKit.PARCHMENT)
-	for role in ["duke", "assassin", "captain", "contessa", "ambassador"]:
+	var shown: Array = []
+	for slot: Array in CoupData.ROLE_SLOTS:
+		shown.append_array(slot.filter(func(r): return r in roles))
+	for role in shown:
 		var data: Dictionary = CoupData.CARDS[role]
 		UIKit.heading(_line(list, data.name, 30, UIKit.BRASS))
 		_line(list, "%s\n%s" % [data.attack, data.defense], 20, UIKit.PARCHMENT)
 	return modal
+
+
+## One card explained: what it does and whose place it takes.
+static func card_info(role: String) -> Modal:
+	var modal := Modal.new(CoupData.CARDS[role].name, Rect2(170, 45, 620, 450))
+	modal.panel.add_child(SheetPlayer.create(role + "/idle", true, Rect2(246, 54, 128, 128)))
+	_describe(modal._scroll(Rect2(24, 190, 572, 246)), role)
+	return modal
+
+
+## The five cards of the game in progress. Tapping one explains it.
+static func pool(roles: Array) -> Modal:
+	var modal := Modal.new("كوارط الطرح", Rect2(80, 40, 800, 460))
+	var list := modal._scroll(Rect2(30, 210, 740, 236))
+	UIKit.rtl(_line(list, "انزل على كارتة باش تعرف شنوة تعمل", 22, UIKit.PARCHMENT))
+	var shown: Array = []
+	for slot: Array in CoupData.ROLE_SLOTS:
+		shown.append_array(slot.filter(func(r): return r in roles))
+	var buttons: Array = []
+	for i in shown.size():
+		var role: String = shown[i]
+		var card := UIKit.button(modal.panel, "", Rect2(32 + 150 * i, 62, 136, 136), UIKit.WALNUT, Callable())
+		card.add_child(SheetPlayer.create(role + "/idle", true, Rect2(14, 4, 108, 104)))
+		UIKit.heading(UIKit.label(card, CoupData.CARDS[role].name, Rect2(0, 106, 136, 28), 20, UIKit.BRASS))
+		buttons.append(card)
+		card.pressed.connect(func():
+			for other: Button in buttons:
+				UIKit.paint(other, UIKit.MINT if other == card else UIKit.WALNUT)
+			for line in list.get_children():
+				line.hide()
+				line.queue_free()
+			UIKit.heading(_line(list, CoupData.CARDS[role].name, 28, UIKit.BRASS))
+			_describe(list, role))
+	return modal
+
+
+static func _describe(list: VBoxContainer, role: String) -> void:
+	for slot: Array in CoupData.ROLE_SLOTS:
+		if role in slot and role != slot[0]:
+			UIKit.rtl(_line(list, "تجي في بلاصة %s" % CoupData.CARDS[slot[0]].name, 20, UIKit.BRASS))
+	var data: Dictionary = CoupData.CARDS[role]
+	for text: String in [data.attack, data.defense]:
+		UIKit.rtl(_line(list, text, 22, UIKit.PARCHMENT))
 
 
 static func confirm(title: String, yes: String, on_yes: Callable) -> Modal:

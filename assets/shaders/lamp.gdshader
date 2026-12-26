@@ -2,6 +2,7 @@ shader_type canvas_item;
 // Lamp light over the table: dark corners, a spotlight on whoever's turn it is, drifting smoke.
 uniform vec2 spot = vec2(480.0, 270.0);
 uniform float focus = 0.0;
+uniform vec2 margin = vec2(0.0); // screen beyond the 960x540 table, on each side
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float noise(vec2 p) {
@@ -18,7 +19,7 @@ vec4 over(vec4 base, vec3 colour, float a) {
 }
 
 void fragment() {
-	vec2 p = floor(UV * vec2(960.0, 540.0) / 3.0) * 3.0;
+	vec2 p = floor((UV * (vec2(960.0, 540.0) + margin * 2.0) - margin) / 3.0) * 3.0;
 	float flicker = 1.0 + 0.02 * sin(TIME * 7.3) * sin(TIME * 3.1);
 	float edge = smoothstep(0.35, 1.1, length((p - vec2(480.0, 250.0)) / vec2(560.0, 360.0)) * flicker);
 	float near = (1.0 - smoothstep(60.0, 240.0, length((p - spot) * vec2(1.0, 1.2)))) * focus;

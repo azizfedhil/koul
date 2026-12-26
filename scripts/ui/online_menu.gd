@@ -30,6 +30,7 @@ func _ready() -> void:
 func _draw_menu() -> void:
 	for child in get_children():
 		child.queue_free()
+	UIKit.floor_behind(self, Color(0.5, 0.5, 0.5))
 	var background := TextureRect.new()
 	background.texture = AssetLibrary.table()
 	background.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -70,11 +71,11 @@ func _draw_lobby() -> void:
 	var y := 100.0
 	for s in session.seats:
 		var note := "" if session.is_online(s.id) else "  (مقطوع)"
-		UIKit.heading(_label(s.name + note, y, 32, GOLD if s.id == session.my_id else CREAM))
+		UIKit.rtl(UIKit.heading(_label(UIKit.ltr(s.name) + note, y, 32, GOLD if s.id == session.my_id else CREAM)))
 		y += 34
 	if session.seats.is_empty():
 		_label("نحاولو ندخلو...", y, 32, CREAM)
-	_label(session.status(), 310, 30, CREAM)
+	UIKit.rtl(_label(session.status(), 310, 30, CREAM))
 	if session.is_host:
 		var humans := session.seats.filter(func(s): return session.is_online(s.id)).size()
 		_bots = clampi(_bots, 0, OnlineSession.MAX_PLAYERS - humans)
@@ -83,6 +84,10 @@ func _draw_lobby() -> void:
 			_button("−" if step < 0 else "+", Rect2(350 if step < 0 else 554, 350, 56, 44), EDGE, func():
 				_bots += step
 				_draw_menu())
+		var on := session.extended_cards
+		_button("كوارط زايدة: %s" % ("إيه ✓" if on else "لا"), Rect2(280, 474, 414, 40), GREEN if on else UIKit.SLATE, func():
+			session.extended_cards = not session.extended_cards
+			_draw_menu())
 		var start := _button("انافا", Rect2(280, 406, 270, 64), GREEN, func(): session.start_game(_bots, seconds))
 		start.disabled = humans + _bots < 2 or not session.may_run()
 		_button("سكّر الروم", Rect2(564, 406, 130, 64), EDGE, back.emit)

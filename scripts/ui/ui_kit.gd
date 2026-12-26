@@ -14,6 +14,27 @@ const AMBER := Color("c9751a")
 const SLATE := Color("55606e")
 ## Sizes are written for Handjet. Kawkab Mono is much wider, so it is scaled down.
 const FONT_SCALE := 0.68
+## Every screen is laid out on a 960x540 canvas, centred on the display.
+const CANVAS := Vector2(960, 540)
+const FLOOR := Color8(12, 9, 10)  # the edge colour of the table art
+
+static var margin := Vector2.ZERO  # display left over on each side of the canvas
+
+
+static func full_screen(node: Control) -> void:
+	node.position = -margin
+	node.size = CANVAS + margin * 2.0
+	if not node.is_in_group("full_screen"):
+		node.add_to_group("full_screen")
+
+
+## Floor colour out to the display's edges, behind a screen's table art.
+static func floor_behind(parent: Node, tint := Color.WHITE) -> void:
+	var node := ColorRect.new()
+	node.color = FLOOR * tint
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	full_screen(node)
+	parent.add_child(node)
 
 
 static func px(size: int) -> int:
@@ -38,6 +59,19 @@ static func kawkab_size(node: Control, size: int) -> void:
 static func heading(node: Label) -> Label:
 	node.theme_type_variation = &"Heading"
 	return node
+
+
+## Sentences are Arabic even when they start with a Latin name.
+static func rtl(node: Label) -> Label:
+	node.text_direction = Control.TEXT_DIRECTION_RTL
+	return node
+
+
+## Keeps a Latin name (like "3ali") in one piece inside an Arabic sentence.
+static func ltr(player_name: String) -> String:
+	if player_name == "" or player_name.unicode_at(0) >= 0x590:
+		return player_name
+	return "\u200E%s\u200E" % player_name
 
 
 ## After a font change: new sizes first, then the boxes a frame later.

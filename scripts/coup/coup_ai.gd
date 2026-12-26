@@ -21,7 +21,7 @@ static func step(game: CoupGame) -> void:
 				game.respond_reactive_tax(p.id, randf() < 0.4)
 				return
 	elif not s.pending_estate.is_empty():
-		var bots: Array = game.alive_players().filter(func(p): return p.is_ai)
+		var bots: Array = game.alive_players().filter(func(p): return p.is_ai and p.id not in s.pending_estate.passed)
 		if not bots.is_empty():
 			var bot: Dictionary = bots.pick_random()
 			if randf() < 0.5:
@@ -29,12 +29,18 @@ static func step(game: CoupGame) -> void:
 			else:
 				game.skip_estate(bot.id)
 	elif not s.pending_inspect.is_empty():
-		if _is_ai(game, s.pending_inspect.actor_id):
+		var insp: Dictionary = s.pending_inspect
+		if insp.hand_index < 0:
+			if _is_ai(game, insp.target_id):
+				game.show_card(insp.target_id, game.live_indices(game.player(insp.target_id)).pick_random())
+		elif _is_ai(game, insp.actor_id):
 			game.resolve_inspect(s.pending_inspect.actor_id, randf() < 0.4)
 	elif not s.pending_jester.is_empty():
 		var id: String = s.pending_jester.actor_id
 		if _is_ai(game, id):
-			game.resolve_jester(id, randi() % 2, game.live_indices(game.player(id)).pick_random())
+			var order: Array = range(game.live_indices(game.player(id)).size() + 2)
+			order.shuffle()
+			game.resolve_jester(id, order[0], order[1])
 	elif not s.pending_share.is_empty():
 		_share(game)
 	elif not s.pending.is_empty():
@@ -62,17 +68,14 @@ static func _share(game: CoupGame) -> void:
 	var actor_id: String = share.actor_id
 	if not game.share_ready() or not _is_ai(game, actor_id):
 		return
-	# Pick random cards from the pool.
-	var live: Array = game.live_indices(game.player(actor_id))
-	var pool: Array = live.map(func(i): return {"own": true, "key": i})
-	for id in share.opponents:
-		if share.choices[id].take == "card":
-			pool.append({"own": false, "key": id})
-	pool.shuffle()
-	var kept: Array = pool.slice(0, live.size())
-	game.resolve_share(actor_id,
-		kept.filter(func(c): return c.own).map(func(c): return c.key),
-		kept.filter(func(c): return not c.own).map(func(c): return c.key))
+	# Sometimes swap one of its own cards for a collected one.
+	var own: Array = game.live_indices(game.player(actor_id))
+	var givers: Array = share.opponents.filter(func(o): return share.choices[o].take == "card")
+	var from: Array = []
+	if not givers.is_empty() and randf() < 0.5:
+		own.erase(own.pick_random())
+		from.append(givers.pick_random())
+	game.resolve_share(actor_id, own, from)
 
 
 static func _respond(game: CoupGame, bot: Dictionary) -> void:
@@ -103,7 +106,7 @@ static func _take_turn(game: CoupGame, bot: Dictionary) -> void:
 		return
 	var weights := {"income": 10, "foreignAid": 15, "tax": 25, "bureaucratTax": 20, "speculatorGamble": 20,
 		"steal": 20, "invoice": 20, "taxAssignment": 15, "assassinate": 15, "exchange": 5,
-		"inquireExchange": 5, "jesterDisorder": 15, "socialistShare": 20, "coup": 10}
+		"inquireExchange": 5, "inquireInspect": 5, "jesterDisorder": 15, "socialistShare": 20, "coup": 10}
 	var pool: Array = []
 	for action in game.actions_in_play():
 		if weights.has(action) and game.can_start(action):

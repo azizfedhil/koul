@@ -8,11 +8,11 @@ const OnlineMenu := preload("res://scripts/ui/online_menu.gd")
 const SEAT_PICK := [[2], [1, 3], [0, 2, 4], [0, 1, 3, 4], [0, 1, 2, 3, 4]]
 const Sfx := preload("res://scripts/ui/audio.gd")
 ## Coins from the bank are silent here: income, aid and tax have their own sounds.
-const ACTION_SOUNDS := {"income": "income", "foreignAid": "aid", "tax": "duketax", "coup": "coup"}
+const ACTION_SOUNDS := {"income": "income", "foreignAid": "aid", "tax": "duketax", "coup": "coup",
+	"bureaucratTax": "duketax", "speculatorGamble": "coins"}
 const SOUNDS := {"hand_take_coins": "coins",
 	"hand_give_coin": "coin", "sword_swing": "blade", "card_draw": "card", "two_cards_draw": "card",
 	"deck_pickup": "shuffle"}
-const ROLES := ["assassin", "captain", "contessa", "duke", "ambassador"]
 const GOLD := UIKit.BRASS
 const CREAM := UIKit.PARCHMENT
 const PANEL := UIKit.WALNUT
@@ -28,9 +28,13 @@ const PLATES := [Vector2(820, 300), Vector2(657, 140), Vector2(417, 140), Vector
 const PLATE := Vector2(128, 44)
 const Fx := preload("res://scripts/ui/fx.gd")
 const DRAWER_HEIGHT := 174.0
-const COLORS := {"tax": ORANGE, "assassinate": RED, "coup": RED, "steal": BLUE, "exchange": GREEN}
+const COLORS := {"tax": ORANGE, "assassinate": RED, "coup": RED, "steal": BLUE, "exchange": GREEN,
+	"bureaucratTax": ORANGE, "speculatorGamble": ORANGE, "invoice": BLUE, "taxAssignment": BLUE,
+	"inquireExchange": GREEN, "inquireInspect": GREEN, "jesterDisorder": GREEN, "socialistShare": GREEN}
 const LABELS := {"income": "شهرية +1", "foreignAid": "اعانة +2", "tax": "الشلغمي +3",
-	"assassinate": "اغتيال -3", "steal": "اسرق", "exchange": "بدّل", "coup": "Coup -7"}
+	"assassinate": "اغتيال -3", "steal": "اسرق", "exchange": "بدّل", "coup": "Coup -7",
+	"bureaucratTax": "الشيخ +2", "speculatorGamble": "قمّر", "invoice": "فاتورة", "taxAssignment": "خطية",
+	"inquireExchange": "بدّل كارطة", "inquireInspect": "تنتس", "jesterDisorder": "خربقها", "socialistShare": "وزّع"}
 
 var match_node := CoupMatch.new()
 var game: CoupGame
@@ -51,6 +55,7 @@ var _menu: Control
 var _player_name := "إنت"
 var _bots := 5
 var _turn_seconds := CoupData.TURN_SECONDS
+var _extended_cards := false
 var _fx := Control.new()  # small effects; survives redraws
 var _seen: Dictionary = {}  # coins and cards at the last look
 var _exchanger := ""
@@ -82,6 +87,7 @@ var _last_second := -1
 var _shake := 0.0
 var _modal: Modal
 var _eye: Button
+var _pool: Button  # only in games with extra cards
 var _crt := CanvasLayer.new()
 var _danger := ColorRect.new()
 var _nudged_turn := -1  # the last turn that got the chime: never more than one a turn
@@ -94,7 +100,7 @@ var _drawer_open := false
 var _drawer_tween: Tween
 var _covered := false  # my cards are face down
 var _peeking := false
-var _loss_pick := -1  # the card I am about to give up
+var _loss_pick := -1  # the card I am about to lose, show or hand over
 var _history: Array = []  # [text, kind]
 var _seen_challenge := ""
 var _hold_until := 0  # bots and the win screen wait for a reveal
@@ -103,6 +109,9 @@ var _hold_until := 0  # bots and the win screen wait for a reveal
 func _ready() -> void:
 	Haptics.load_prefs()
 	Haptics.apply_window()
+	set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_centre()
+	get_viewport().size_changed.connect(_centre)
 	get_tree().quit_on_go_back = false  # Android's back button is handled in _back
 	add_child(_audio)  # first, so it hears every button being added
 	theme = Theme.new()
@@ -122,10 +131,11 @@ func _ready() -> void:
 	knob.gradient.colors = PackedColorArray([CREAM, CREAM])
 	for icon in ["grabber", "grabber_highlight", "grabber_disabled"]:
 		theme.set_icon(icon, "HSlider", knob)
+	UIKit.floor_behind(self)
 	_world.size = Vector2(960, 540)
 	_world.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_world)
-	_danger.size = Vector2(960, 540)
+	UIKit.full_screen(_danger)
 	_danger.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_danger.material = Fx.material("danger")
 	add_child(_danger)
@@ -141,6 +151,7 @@ func _ready() -> void:
 	# above the table and seats, under everything that has to stay easy to read
 	_world.add_child(_lamp)
 	_world.move_child(_lamp, _seats.get_index() + 1)
+	_light_whole_screen()
 	add_child(match_node)
 	game = match_node.game
 	game.blocked.connect(func():
@@ -160,6 +171,22 @@ func _ready() -> void:
 			_callout("Coup!", Color("ff4a38")))
 	game.action_played.connect(func(role, anim): _queue.append(role + "/" + anim))
 	_open_menu()
+
+
+## Keeps the 960x540 table in the middle of wider or taller screens.
+func _centre() -> void:
+	size = UIKit.CANVAS
+	UIKit.margin = ((get_viewport_rect().size - UIKit.CANVAS) / 2.0).max(Vector2.ZERO)
+	position = UIKit.margin
+	for node: Control in get_tree().get_nodes_in_group("full_screen"):
+		UIKit.full_screen(node)
+	if _lamp.is_inside_tree():
+		_light_whole_screen()
+
+
+func _light_whole_screen() -> void:
+	UIKit.full_screen(_lamp)
+	(_lamp.material as ShaderMaterial).set_shader_parameter("margin", UIKit.margin)
 
 
 ## A screen filter on its own top layer, so it covers menus and windows too.
@@ -251,7 +278,12 @@ func _open_log() -> void:
 
 func _open_how_to() -> void:
 	_close_help()
-	_show_modal(Modal.how_to())
+	_show_modal(Modal.how_to(game.state.get("roles", CoupData.CLASSIC_ROLES)))
+
+
+func _open_pool() -> void:
+	_close_help()
+	_show_modal(Modal.pool(game.state.roles))
 
 
 ## One step back: close a window, cancel a choice, or ask about leaving.
@@ -335,17 +367,26 @@ func _open_menu() -> void:
 	game.state = {}
 	var menu := StartMenu.new()
 	_menu = menu
-	menu.chosen.connect(func(player_name: String, bots: int, seconds: float):
+	menu.chosen.connect(func(player_name: String, bots: int, seconds: float, extended: bool):
 		_menu = null
+		_extended_cards = extended
 		_player_name = player_name
 		_bots = bots
 		_turn_seconds = seconds
 		_new_game())
 	menu.settings.connect(_open_settings)
-	menu.how_to.connect(func(): _show_modal(Modal.how_to()))
+	menu.details.connect(func(role: String): _show_modal(Modal.card_info(role)))
+	menu.how_to.connect(func(extended: bool):
+		var roles: Array = CoupData.CLASSIC_ROLES
+		if extended:
+			roles = []
+			for slot: Array in CoupData.ROLE_SLOTS:
+				roles.append_array(slot)
+		_show_modal(Modal.how_to(roles)))
 	_fade()
-	menu.online.connect(func(player_name: String, seconds: float):
+	menu.online.connect(func(player_name: String, seconds: float, extended: bool):
 		_menu = null
+		_extended_cards = extended
 		_turn_seconds = seconds
 		_open_online(player_name))
 	add_child(menu)
@@ -358,6 +399,7 @@ func _open_online(player_name: String, message := "") -> void:
 	game.state = {}
 	_online = OnlineSession.new()
 	_online.game = game
+	_online.extended_cards = _extended_cards
 	add_child(_online)
 	_online.changed.connect(func(): _dirty = true)
 	_online.entered_lobby.connect(func(): _show_lobby(player_name, ""))
@@ -418,7 +460,7 @@ func _new_game() -> void:
 	var players: Array = [{"id": _me, "name": _player_name}]
 	for i in _bots:
 		players.append({"id": "bot%d" % i, "name": BOTS[i], "is_ai": true})
-	game.start(players, false, _turn_seconds, ROLES)
+	game.start(players, false, _turn_seconds, [] if _extended_cards else CoupData.CLASSIC_ROLES)
 
 
 func _process(_delta: float) -> void:
@@ -452,6 +494,10 @@ func _nudge() -> void:
 	if s.is_empty() or s.winner_id != "" or not game.is_alive(_me) or s.turn_no == _nudged_turn:
 		return
 	var p: Dictionary = s.pending
+	if _card_prompt() in ["show", "give"] and not _playing:
+		_nudged_turn = s.turn_no
+		_audio.play("nudge")
+		return
 	if p.is_empty() or game.claimant_id() == _me:
 		return
 	if _playing or Time.get_ticks_msec() < _hold_until:  # chime once the animation is over
@@ -478,6 +524,11 @@ func _tick_timer() -> void:
 		left = s.pending.time_left
 		fraction = left / CoupData.RESPONSE_SECONDS
 		mine = game.can_challenge(_me) and _me not in s.pending.passes
+	elif s.winner_id == "" and not (s.pending_estate.is_empty() and s.pending_reactive_tax.is_empty()):
+		var offer: Dictionary = s.pending_estate if not s.pending_estate.is_empty() else s.pending_reactive_tax
+		left = offer.time_left
+		fraction = left / CoupData.RESPONSE_SECONDS
+		mine = game.is_alive(_me) and _me not in offer.passed and _me != offer.get("actor_id", "")
 	elif s.winner_id == "" and not game.is_busy():
 		left = s.turn_time_left
 		fraction = left / s.turn_seconds
@@ -500,7 +551,7 @@ func _play(key: String) -> void:
 	_playing = true
 	var shade := ColorRect.new()
 	shade.color = Color(0, 0, 0, 0.55)
-	shade.size = Vector2(960, 540)
+	UIKit.full_screen(shade)
 	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shade.modulate.a = 0.0
 	shade.create_tween().tween_property(shade, "modulate:a", 1.0, 0.2)
@@ -520,7 +571,14 @@ func _play(key: String) -> void:
 
 
 func _name(id: String) -> String:
-	return game.player(id).get("name", "")
+	return UIKit.ltr(game.player(id).get("name", ""))
+
+
+## Engine messages carry raw names.
+func _marked(text: String) -> String:
+	for p in game.state.get("players", []):
+		text = text.replace(p.name, UIKit.ltr(p.name))
+	return text
 
 
 func _headline() -> String:
@@ -540,9 +598,25 @@ func _headline() -> String:
 		return "%s يختار كارتة يخسرها" % _name(s.pending_loss.player_id)
 	if s.pending_exchange:
 		return "%s يبدّل كوارطو" % _name(s.pending_exchange.player_id)
+	if not s.pending_estate.is_empty():
+		return "ميراث %s: شكون يدعي الكبران؟" % _name(s.pending_estate.eliminated_id)
+	if not s.pending_reactive_tax.is_empty():
+		return "شكون يدعي سي فلان على %s؟" % _name(s.pending_reactive_tax.actor_id)
+	if not s.pending_inspect.is_empty():
+		if s.pending_inspect.hand_index < 0:
+			return "%s يختار كارطة يورّيها" % _name(s.pending_inspect.target_id)
+		return "%s يشوف في الكارطة" % _name(s.pending_inspect.actor_id)
+	if not s.pending_jester.is_empty():
+		return "%s يخربق في الكوارط" % _name(s.pending_jester.actor_id)
+	if not s.pending_share.is_empty():
+		if game.share_ready():
+			return "%s يختار شنوة يبقى معاه" % _name(s.pending_share.actor_id)
+		return "%s يوزّع: نستناو الباقي" % _name(s.pending_share.actor_id)
+	if _mode == "taxRole":
+		return "على شكون الخطية؟"
 	if game.current_player().id == _me:
 		return "إختار الهدف" if _mode else "دورك، إختار حركة"
-	return "دور %s" % game.current_player().name
+	return "دور %s" % _name(game.current_player().id)
 
 
 # ── Drawing ───────────────────────────────────────────────────
@@ -553,28 +627,39 @@ func _redraw() -> void:
 		return
 	if not _built:
 		_build()
+	_pool.visible = s.get("mixed", false)
 	for child in _ui.get_children():
 		child.hide()
 		child.queue_free()
 	if _mode != "" and _mode_key != _moment():
 		_mode = ""
 	var prompt: String = s.pending_exchange.get("id", "")
+	if not s.pending_jester.is_empty():
+		prompt = "jester%d" % s.turn_no
+	elif game.share_ready():
+		prompt = "share%d" % s.turn_no
 	if prompt != _picked_key:
 		_picked_key = prompt
 		_picked.clear()
+		if prompt.begins_with("share"):  # start from keeping my own cards
+			_picked = range(game.live_indices(game.player(s.pending_share.actor_id)).size())
 
 	for i in mini(10, ceili(s.bank / 4.0)):
-		UIKit.panel(_ui, Rect2(292 + 42 * (i / 7), 340 - 7 * (i % 7), 34, 11), GOLD, Color("7a4a10")).material = _glint
+		_pixel("coin_side", Vector2(292 + 39 * (i / 7), 336 - 6 * (i % 7))).material = _glint
 	UIKit.label(_ui, "البنك %d" % s.bank, Rect2(262, 354, 130, 26), 20)
 	for i in mini(3, s.deck.size()):
-		UIKit.panel(_ui, Rect2(584 - 3 * i, 314 - 3 * i, 30, 40), Color("551c1c"), UIKit.EDGE)
+		_pixel("deck_card", Vector2(587 - 5 * i, 308 - 5 * i))
 	UIKit.label(_ui, "الدكّة %d" % s.deck.size(), Rect2(544, 354, 110, 26), 20)
 	if _online and _online.status() != "":
 		UIKit.panel(_ui, Rect2(250, 8, 460, 34), RED, CREAM)
-		UIKit.label(_ui, _online.status(), Rect2(250, 8, 460, 34), 20)
+		UIKit.rtl(UIKit.label(_ui, _online.status(), Rect2(250, 8, 460, 34), 20))
 
-	if s.pending_loss.get("player_id", "") != _me:
+	if _card_prompt() == "":
 		_loss_pick = -1
+	var taxes: Array = s.tax_assignments.map(func(t):
+		return "خطية +1 على %s (%s)" % [CoupData.CARDS[t.role].name, _name(t.officer_id)])
+	for i in taxes.size():
+		UIKit.rtl(UIKit.label(_ui, taxes[i], Rect2(186, 262 + 22 * i, 232, 22), 17, GOLD))
 	var challenge: Dictionary = s.get("last_challenge", {})
 	if not challenge.is_empty() and str(challenge.id) != _seen_challenge:
 		_seen_challenge = str(challenge.id)
@@ -605,11 +690,13 @@ func _build() -> void:
 	# a resumed online game must not replay an old reveal
 	_seen_challenge = str(game.state.get("last_challenge", {}).get("id", ""))
 	_build_drawer()
+	_pool = UIKit.button(_hud, "كوارط الطرح", Rect2(848, 8, 104, 36), GREY, _open_pool, 18)
 	_covered = Haptics.hide_cards
 	_eye = UIKit.button(_hud, "", Rect2(652, 298, 112, 30), GREY, _toggle_cover, 18)
 	UIKit.panel(_hud, Rect2(210, 186, 540, 42), PANEL)
 	_header = UIKit.heading(UIKit.label(_hud, "", Rect2(210, 186, 540, 40), 28))
 	UIKit.kawkab_size(_header, 24)
+	UIKit.rtl(_header)
 	var track := ColorRect.new()
 	track.color = Color(UIKit.INK, 0.7)
 	track.position = Vector2(260, 229)
@@ -623,6 +710,7 @@ func _build() -> void:
 	_log.autowrap_mode = TextServer.AUTOWRAP_OFF
 	_log.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_log.clip_text = true
+	UIKit.rtl(_log)
 	UIKit.panel(_hud, Rect2(12, 404, 200, 128), PANEL)
 	_coins = UIKit.heading(UIKit.label(_hud, "", Rect2(12, 410, 200, 44), 34, GOLD))
 	UIKit.kawkab_size(_coins, 30)
@@ -733,14 +821,15 @@ func _update_seats() -> void:
 		var alive := game.is_alive(p.id)
 		var away: bool = _online != null and not _online.is_online(p.id)
 		plate.coins.text = "%d فلوس" % p.coins if alive else "خرج"
-		plate.name.text = p.name + (" (مقطوع)" if away else "")
+		plate.name.text = UIKit.ltr(p.name) + " (مقطوع)" if away else p.name
+		plate.name.text_direction = Control.TEXT_DIRECTION_RTL if away else Control.TEXT_DIRECTION_AUTO
 		plate.box.modulate = Color.WHITE if alive else Color(0.6, 0.55, 0.55)
 		if p.coins != plate.shown:
 			UIKit.pop(plate.coins, 1.6)
 			_float("%+d" % (p.coins - plate.shown), plate.box.position + Vector2(PLATE.x / 2, 44))
 			plate.shown = p.coins
 		plate.note.text = "✓" if not pending.is_empty() and p.id in pending.passes else ""
-		var target: bool = _mode != "" and alive
+		var target: bool = _mode != "" and _mode != "taxRole" and alive
 		if _mode == "deflect":
 			target = target and p.id != pending.get("actor_id", "")
 		plate.seat.set_target(target)
@@ -761,14 +850,14 @@ func _update_seats() -> void:
 
 func _update_hand() -> void:
 	var hand: Array = game.player(_me).hand
-	var loss: bool = game.state.pending_loss.get("player_id", "") == _me
+	var choosing := _card_prompt() != ""
 	for i in mini(hand.size(), _cards.size()):
 		var card: HandCard = _cards[i]
 		if hand[i].lost and not card.lost and card.role != "":
 			_shake = 14.0
 			Haptics.play("lose")
 			_flash(RED)
-		card.update(hand[i].type, hand[i].lost, loss, loss and i == _loss_pick, _covered and not _peeking)
+		card.update(hand[i].type, hand[i].lost, choosing, choosing and i == _loss_pick, _covered and not _peeking)
 	_eye.text = "وري الكوارط" if _covered else "خبي الكوارط"
 	UIKit.paint(_eye, ORANGE if _covered else GREY)
 
@@ -791,7 +880,7 @@ func _update_info() -> void:
 	var lost := 0
 	for p in s.players:
 		lost += p.hand.filter(func(c): return c.lost).size()
-	var next: String = "إنت" if s.players[index].id == _me else s.players[index].name
+	var next: String = "إنت" if s.players[index].id == _me else UIKit.ltr(s.players[index].name)
 	_info.text = "" if s.winner_id else "بعدك: %s\nكوارط طاحو: %d" % [next, lost]
 
 
@@ -800,7 +889,7 @@ func _update_log() -> void:
 		return
 	_log_text = game.state.log
 	_remember(_log_text)  # online players only get the latest line
-	_log.text = _log_text
+	_log.text = _marked(_log_text)
 	UIKit.enter(_log, 0.0, Vector2(0, 10))
 
 
@@ -861,6 +950,7 @@ func _draw_win() -> void:
 	UIKit.panel(_win, Rect2(270, 150, 420, 220), PANEL, GOLD if won else RED)
 	var result := UIKit.heading(UIKit.label(_win, "ربحت الطرح!" if won else "%s ربح الطرح" % _name(winner), Rect2(270, 172, 420, 70), 52, GOLD))
 	UIKit.kawkab_size(result, 38)
+	UIKit.rtl(result)
 	var hand: Array = game.player(winner).hand
 	var shown := 0
 	for card in hand:
@@ -877,6 +967,18 @@ func _draw_win() -> void:
 			fall.tween_interval(randf() * 0.8)
 			fall.tween_property(coin, "position:y", 560.0, randf_range(0.9, 1.6)).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 			fall.tween_callback(coin.queue_free)
+
+
+## A sprite in the table layer, at the same pixel size as the seats.
+func _pixel(sprite: String, at: Vector2) -> TextureRect:
+	var node := TextureRect.new()
+	node.texture = AssetLibrary.ui(sprite)
+	node.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	node.size = node.texture.get_size() * Seat.PIXEL
+	node.position = at
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui.add_child(node)
+	return node
 
 
 func _coin(at: Vector2) -> TextureRect:
@@ -916,7 +1018,7 @@ func _float(text: String, at: Vector2) -> void:
 func _flash(color: Color) -> void:
 	var rect := ColorRect.new()
 	rect.color = Color(color, 0.45)
-	rect.size = Vector2(960, 540)
+	UIKit.full_screen(rect)
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_over.add_child(rect)
 	var tween := rect.create_tween()
@@ -966,6 +1068,7 @@ const DECK := Vector2(600, 300)
 
 
 func _remember(text: String, kind := "notice") -> void:
+	text = _marked(text)
 	if not _history.is_empty() and _history.back()[0] == text:
 		return
 	_history.append([text, kind])
@@ -977,7 +1080,7 @@ func _remember(text: String, kind := "notice") -> void:
 func _fade() -> void:
 	var black := ColorRect.new()
 	black.color = UIKit.INK
-	black.size = Vector2(960, 540)
+	UIKit.full_screen(black)
 	black.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(black)
 	var tween := black.create_tween()
@@ -1005,8 +1108,8 @@ func _reveal_challenge(challenge: Dictionary) -> void:
 	box.modulate.a = 0.0
 	_over.add_child(box)
 	var panel := UIKit.panel(box, Rect2(290, 92, 380, 302), PANEL, GOLD)
-	UIKit.heading(UIKit.label(box, "%s كذّب: %s" % [who.call(challenge.challenger), who.call(challenge.claimant)],
-		Rect2(290, 100, 380, 36), 26))
+	UIKit.rtl(UIKit.heading(UIKit.label(box, "%s كذّب: %s" % [who.call(challenge.challenger), who.call(challenge.claimant)],
+		Rect2(290, 100, 380, 36), 26)))
 	var card := Control.new()
 	card.position = Vector2(418, 142)
 	card.size = Vector2(124, 154)
@@ -1030,7 +1133,7 @@ func _reveal_challenge(challenge: Dictionary) -> void:
 			40, Color("9be8b4") if good else Color("ff8a75")))
 		UIKit.pop(title, 1.8)
 		var line := "إنت تخسر كارتة" if loser == _me else "%s يخسر كارتة" % _name(loser)
-		UIKit.label(box, line, Rect2(290, 348, 380, 34), 24)
+		UIKit.rtl(UIKit.label(box, line, Rect2(290, 348, 380, 34), 24))
 		panel.add_theme_stylebox_override("panel",
 			UIKit.style(Color("173a2a") if good else Color("4a1512"), GOLD if good else Color("ff3a28"), 6))
 		if good:
@@ -1196,8 +1299,21 @@ func _draw_controls() -> void:
 		kind = "wait"
 	elif s.pending_exchange.get("player_id", "") == _me:
 		kind = "exchange"
-	elif s.pending_loss.get("player_id", "") == _me:
-		kind = "loss"
+	elif _card_prompt() != "":
+		kind = _card_prompt()
+	elif s.pending_inspect.get("actor_id", "") == _me and s.pending_inspect.hand_index >= 0:
+		kind = "inspect"
+	elif s.pending_jester.get("actor_id", "") == _me:
+		kind = "jester"
+	elif s.pending_share.get("actor_id", "") == _me and game.share_ready():
+		kind = "share"
+	elif not s.pending_estate.is_empty() and _me not in s.pending_estate.passed:
+		kind = "estate"
+	elif not s.pending_reactive_tax.is_empty() and s.pending_reactive_tax.actor_id != _me \
+			and _me not in s.pending_reactive_tax.passed:
+		kind = "reactive"
+	elif _mode == "taxRole":
+		kind = "taxRole"
 	elif _mode != "":
 		kind = "target"
 	elif not s.pending.is_empty():
@@ -1205,7 +1321,9 @@ func _draw_controls() -> void:
 	elif not game.is_busy() and game.current_player().id == _me:
 		kind = "act"
 	var key := str([kind, _mode, _picked, s.turn_no, s.pending.get("id", ""), s.pending.get("passes", []),
-		game.player(_me).coins, game.player(_me).hand, _covered, _loss_pick, _online != null and _online.is_host])
+		game.player(_me).coins, game.player(_me).hand, _covered, _loss_pick, _online != null and _online.is_host,
+		s.pending_inspect.get("hand_index", -1), s.pending_share.get("choices", {}).size(),
+		s.pending_estate.get("eliminated_id", ""), s.pending_reactive_tax.get("actor_id", "")])
 	if key == _controls_key:
 		return
 	var fresh := kind != _controls_kind
@@ -1227,10 +1345,22 @@ func _draw_controls() -> void:
 			_notice("إنت خرجت، تفرّج" if not game.is_alive(_me) else "استنّى...")
 		"exchange":
 			_draw_exchange()
-		"loss":
-			_draw_loss()
+		"loss", "show", "give":
+			_draw_pick(kind)
 			if fresh:
-				Haptics.play("error")
+				Haptics.play("error" if kind == "loss" else "turn")
+		"inspect":
+			_draw_inspect()
+		"jester":
+			_draw_jester()
+		"share":
+			_draw_share()
+		"estate":
+			_draw_estate()
+		"reactive":
+			_draw_reactive()
+		"taxRole":
+			_draw_tax_roles()
 		"target":
 			_notice("انزل على لاعب", ORANGE)
 			_button("بطّل", Rect2(224, 476, 388, 56), GREY, func():
@@ -1243,7 +1373,7 @@ func _draw_controls() -> void:
 	if fresh:
 		var i := 0
 		for child in _actions.get_children():
-			if child is Button and kind != "exchange":
+			if child is Button and kind not in ["exchange", "inspect", "jester", "share"]:
 				UIKit.enter(child, 0.03 * i)
 				i += 1
 
@@ -1260,24 +1390,26 @@ func _notice(text: String, fill := PANEL) -> void:
 ## Actions that can't be used still answer a tap with the reason, and holding
 ## any action explains it. A tag says whether using it would be a bluff.
 func _draw_actions() -> void:
-	var order := ["income", "foreignAid", "tax", "assassinate", "steal", "exchange", "coup"]
+	var order: Array = game.actions_in_play()  # depends on the cards in this game
+	order.erase("assassinate")
+	order.insert(3, "assassinate")
 	var mine: Array = game.player(_me).hand.filter(func(c): return not c.lost).map(func(c): return c.type)
 	for i in order.size():
 		var action: String = order[i]
 		var box := Rect2(521 - 99 * (i % 4), 408 + 66 * (i / 4), 91, 58)
-		if action == "coup":
+		if action == "coup" and order.size() == 7:  # the Inquisitor's two actions fill that space
 			box = Rect2(224, 474, 190, 58)
 		var usable := game.can_start(action)
 		var color: Color = COLORS.get(action, GREY)
-		var button := _button(LABELS[action], box, color if usable else color.darkened(0.55), Callable())
+		var text: String = LABELS[action]
+		if action == "speculatorGamble":
+			text += " +%d" % mini(game.player(_me).coins, 5)
+		var button := _button(text, box, color if usable else color.darkened(0.55), Callable())
 		if not usable:
 			button.add_theme_color_override("font_color", Color(CREAM, 0.45))
 		var claim := game.claim_for(action)
-		if claim != "" and usable and not _covered:
-			var honest := claim in mine
-			var tag := Rect2(box.size.x - 40, -9, 44, 18)
-			UIKit.panel(button, tag, GREEN if honest else Color("5b2a7a"), UIKit.INK)
-			UIKit.label(button, "عندك" if honest else "بلوف", tag, 15)
+		if claim != "" and usable:
+			_bluff_tag(button, claim in mine)
 		var held := [false]
 		button.button_down.connect(func():
 			held[0] = false
@@ -1302,21 +1434,101 @@ func _draw_actions() -> void:
 			_float_note(why))
 
 
-## Giving up a card takes two taps, so a slip of the finger cannot lose the game.
-func _draw_loss() -> void:
-	if _loss_pick < 0:
-		_notice("اختار كارتة تخسرها", RED)
+## Marks a claim button as true or a bluff, unless my cards are face down.
+func _bluff_tag(button: Button, honest: bool) -> void:
+	if _covered:
 		return
-	_notice("متأكد؟ تنجم تبدّل اختيارك", RED)
+	var tag := Rect2(button.size.x - 40, -9, 44, 18)
+	UIKit.panel(button, tag, GREEN if honest else Color("5b2a7a"), UIKit.INK)
+	UIKit.label(button, "عندك" if honest else "بلوف", tag, 15)
+
+
+func _holds(role: String) -> bool:
+	var hand: Array = game.player(_me).hand
+	return hand.any(func(c): return not c.lost and c.type == role)
+
+
+## Which of my cards the table is waiting for: "loss", "show", "give" or "".
+func _card_prompt() -> String:
+	var s: Dictionary = game.state
+	if s.is_empty() or s.winner_id != "" or not game.is_alive(_me):
+		return ""
+	if s.pending_loss.get("player_id", "") == _me:
+		return "loss"
+	if s.pending_inspect.get("target_id", "") == _me and s.pending_inspect.hand_index < 0:
+		return "show"
+	if not s.pending_share.is_empty() and _me in s.pending_share.opponents and not s.pending_share.choices.has(_me):
+		return "give"
+	return ""
+
+
+## Choosing a card takes two taps, so a slip of the finger cannot lose the game.
+## The Socialist's victims may pay a coin instead.
+func _draw_pick(kind: String) -> void:
+	var color := RED if kind == "loss" else ORANGE
+	var ask: String = {"loss": "اختار كارتة تخسرها", "show": "اختار كارتة تورّيها",
+		"give": "أعطي فلوس ولا كارتة"}[kind]
+	var pay: bool = kind == "give" and game.player(_me).coins > 0
+	_notice(ask if _loss_pick < 0 else "متأكد؟ تنجم تبدّل اختيارك", color)
+	if _loss_pick < 0:
+		if pay:
+			_button("أعطي 1 فلوس", Rect2(224, 476, 388, 56), GREEN, func():
+				_move(["give", "coin", -1, game.state.turn_no]), 28)
+		return
 	var card_name: String = CoupData.CARDS[game.player(_me).hand[_loss_pick].type].name
 	if _covered:
 		card_name = "اليمين" if _loss_pick == 0 else "اليسار"
-	_button("خسّر: %s" % card_name, Rect2(224, 476, 388, 56), ORANGE, func():
+	var verb: String = {"loss": "خسّر", "show": "ورّي", "give": "أعطي"}[kind]
+	var confirm := func():
 		if _playing or (_online and _online.waiting()):
 			return
 		var index := _loss_pick
 		_loss_pick = -1
-		_move(["loss", index, game.state.pending_loss.id]), 28)
+		if kind == "loss":
+			_move(["loss", index, game.state.pending_loss.id])
+		elif kind == "show":
+			_move(["show", index, game.state.turn_no])
+		else:
+			_move(["give", "card", index, game.state.turn_no])
+	_button("%s: %s" % [verb, card_name], Rect2(224, 476, 190 if pay else 388, 56), ORANGE, confirm, 26)
+	if pay:
+		_button("أعطي فلوس", Rect2(422, 476, 190, 56), GREEN, func():
+			_loss_pick = -1
+			_move(["give", "coin", -1, game.state.turn_no]), 24)
+
+
+func _draw_estate() -> void:
+	var estate: Dictionary = game.state.pending_estate
+	_notice("ميراث: %d فلوس، وتخسر كارتة" % estate.coins)
+	var claim := _button("ادعي الكبران", Rect2(224, 476, 190, 56), ORANGE, func():
+		_move(["estate", true, game.state.turn_no]), 24)
+	_bluff_tag(claim, _holds("lawyer"))
+	_button("خليه", Rect2(422, 476, 190, 56), GREY, func():
+		_move(["estate", false, game.state.turn_no]), 24)
+
+
+func _draw_reactive() -> void:
+	var offer: Dictionary = game.state.pending_reactive_tax
+	_notice("سي فلان: +%d من %s" % [offer.amount, _name(offer.actor_id)])
+	var claim := _button("ادعي سي فلان", Rect2(224, 476, 190, 56), ORANGE, func():
+		_move(["reactive", true, game.state.turn_no]), 24)
+	_bluff_tag(claim, _holds("customsOfficer"))
+	_button("خليه", Rect2(422, 476, 190, 56), GREY, func():
+		_move(["reactive", false, game.state.turn_no]), 24)
+
+
+## The Customs Officer picks which of this game's cards to tax.
+func _draw_tax_roles() -> void:
+	var roles: Array = game.state.roles
+	var width := (388.0 - 6 * (roles.size() - 1)) / roles.size()
+	for i in roles.size():
+		var role: String = roles[i]
+		_button(CoupData.CARDS[role].name, Rect2(224 + i * (width + 6), 408, width, 58), ORANGE, func():
+			_mode = ""
+			_move(["tax", role, game.state.turn_no]), 18)
+	_button("بطّل", Rect2(224, 476, 388, 56), GREY, func():
+		_mode = ""
+		_dirty = true)
 
 
 func _float_note(text: String) -> void:
@@ -1333,9 +1545,9 @@ func _show_help(action: String) -> void:
 	_help.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_over.add_child(_help)
 	var data: Dictionary = CoupData.ACTION_HELP[action]
-	UIKit.panel(_help, Rect2(170, 240, 620, 150), PANEL, GOLD)
-	UIKit.heading(UIKit.label(_help, data.title, Rect2(170, 246, 620, 36), 28, GOLD))
-	UIKit.label(_help, data.text, Rect2(184, 282, 592, 100), 19)
+	UIKit.panel(_help, Rect2(170, 192, 620, 198), PANEL, GOLD)
+	UIKit.heading(UIKit.label(_help, data.title, Rect2(170, 198, 620, 36), 28, GOLD))
+	UIKit.label(_help, data.text, Rect2(184, 234, 592, 150), 18)
 	UIKit.enter(_help, 0.0, Vector2(0, 14))
 
 
@@ -1368,21 +1580,21 @@ func _draw_responses() -> void:
 		_button(options[i][0], Rect2(224 + i * (width + 8), 476, width, 56), options[i][1], options[i][2], 20)
 
 
-## A spread of cards in the middle of the table to choose from.
-func _draw_exchange() -> void:
-	var ex: Dictionary = game.state.pending_exchange
+## A spread of cards in the middle of the table. marks are captions under cards.
+func _draw_spread(title: String, roles: Array, selected: Array, marks: Dictionary, on_tap: Callable,
+		hold_at := Rect2(646, 376, 150, 64)) -> void:
 	var shade := ColorRect.new()
 	shade.color = Color(0, 0, 0, 0.82)
-	shade.size = Vector2(960, 540)
+	UIKit.full_screen(shade)
 	_actions.add_child(shade)
-	UIKit.heading(UIKit.label(_actions, "اختار %d تخليهم معاك" % ex.keep, Rect2(230, 92, 500, 50), 36, GOLD))
-	var left: float = 480.0 - ex.pool.size() * 68.0
+	UIKit.rtl(UIKit.heading(UIKit.label(_actions, title, Rect2(100, 92, 760, 50), 32, GOLD)))
+	var left: float = 480.0 - roles.size() * 68.0
 	var faces: Array = []
-	for i in ex.pool.size():
-		var role: String = ex.pool[i]
-		var on: bool = i in _picked
+	for i in roles.size():
+		var role: String = roles[i]
+		var on: bool = i in selected
 		var card := _button("", Rect2(left + 136 * i + 6, 164 if on else 184, 124, 164),
-			GREEN if on else PANEL, _toggle_pick.bind(i, ex.keep))
+			GREEN if on else PANEL, on_tap.bind(i))
 		var face := Control.new()
 		face.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		face.add_child(SheetPlayer.create(role + "/idle", true, Rect2(8, 8, 108, 118)))
@@ -1392,13 +1604,10 @@ func _draw_exchange() -> void:
 		var back := UIKit.heading(UIKit.label(card, "؟", Rect2(0, 0, 124, 164), 72, GOLD))
 		back.visible = _covered
 		faces.append([face, back])
-	var confirm := _button("خلّي %d" % ex.keep, Rect2(330, 376, 300, 64), ORANGE, func():
-		var chosen := _picked.duplicate()
-		_picked.clear()
-		_move(["exchange", chosen, ex.id]), 32)
-	confirm.disabled = _picked.size() != ex.keep
+		if marks.has(i):
+			UIKit.rtl(UIKit.label(_actions, marks[i], Rect2(left + 136 * i, 350, 136, 24), 18))
 	if _covered:
-		var look := _button("شدّ باش تشوف", Rect2(646, 376, 150, 64), GREY, Callable(), 22)
+		var look := _button("شدّ باش تشوف", hold_at, GREY, Callable(), 22)
 		var reveal := func(on: bool):
 			for pair in faces:
 				pair[0].visible = on
@@ -1407,10 +1616,83 @@ func _draw_exchange() -> void:
 		look.button_up.connect(reveal.bind(false))
 
 
+## Ambassador and Inquisitor: keep as many cards as I had.
+func _draw_exchange() -> void:
+	var ex: Dictionary = game.state.pending_exchange
+	_draw_spread("اختار %d تخليهم معاك" % ex.keep, ex.pool, _picked, {}, _toggle_pick.bind(ex.keep))
+	var confirm := _button("خلّي %d" % ex.keep, Rect2(330, 376, 300, 64), ORANGE, func():
+		var chosen := _picked.duplicate()
+		_picked.clear()
+		_move(["exchange", chosen, ex.id]), 32)
+	confirm.disabled = _picked.size() != ex.keep
+
+
+## Inquisitor: see the card the target chose, then leave it or make them swap it.
+func _draw_inspect() -> void:
+	var insp: Dictionary = game.state.pending_inspect
+	var nothing := func(_i: int): pass  # only one card, nothing to choose
+	_draw_spread("كارطة %s" % _name(insp.target_id), [insp.card_type], [], {}, nothing, Rect2(730, 376, 150, 64))
+	_button("خلّيها", Rect2(250, 376, 220, 64), GREY, func():
+		_move(["inspect", false, game.state.turn_no]), 30)
+	_button("بدّلهالو", Rect2(490, 376, 220, 64), ORANGE, func():
+		_move(["inspect", true, game.state.turn_no]), 30)
+
+
+## Jester: one card goes to the target, one to the deck, I keep the rest.
+func _draw_jester() -> void:
+	var jester: Dictionary = game.state.pending_jester
+	var hand: Array = game.player(_me).hand
+	var pool: Array = game.live_indices(game.player(_me)).map(func(i): return hand[i].type) + jester.temps
+	var marks := {}
+	if _picked.size() > 0:
+		marks[_picked[0]] = "لـ%s" % _name(jester.target_id)
+	if _picked.size() > 1:
+		marks[_picked[1]] = "للدكّة"
+	var title: String = "الكارطة الي ترجع لـ%s" % _name(jester.target_id) if _picked.is_empty() else "الكارطة الي ترجع للدكّة"
+	_draw_spread(title, pool, _picked, marks, _toggle_pick.bind(2))
+	var confirm := _button("أكّد", Rect2(330, 376, 300, 64), ORANGE, func():
+		var chosen := _picked.duplicate()
+		_picked.clear()
+		_move(["jester", chosen[0], chosen[1], game.state.turn_no]), 32)
+	confirm.disabled = _picked.size() != 2
+
+
+## Socialist: keep as many as I had, at most one of them from the collected cards.
+func _draw_share() -> void:
+	var share: Dictionary = game.state.pending_share
+	var hand: Array = game.player(_me).hand
+	var own: Array = game.live_indices(game.player(_me))
+	var givers: Array = share.opponents.filter(func(o): return share.choices[o].take == "card")
+	var coins: int = share.opponents.size() - givers.size()
+	if givers.is_empty():
+		_notice("الكل أعطاوك فلوس")
+		_button("خوذ %d فلوس" % coins, Rect2(224, 476, 388, 56), ORANGE, func():
+			_move(["share", own, [], game.state.turn_no]), 28)
+		return
+	var pool: Array = own.map(func(i): return hand[i].type)
+	var marks := {}
+	for giver in givers:
+		marks[pool.size()] = "من %s" % _name(giver)
+		pool.append(game.player(giver).hand[share.choices[giver].index].type)
+	_draw_spread("خلّي %d، وحدة بالأكثر من الي تلمّو" % own.size(), pool, _picked, marks,
+		_toggle_pick.bind(own.size(), own.size()))
+	var confirm := _button("أكّد", Rect2(330, 376, 300, 64), ORANGE, func():
+		var keep: Array = []
+		var from: Array = []
+		for i in _picked:
+			if i < own.size():
+				keep.append(own[i])
+			else:
+				from.append(givers[i - own.size()])
+		_picked.clear()
+		_move(["share", keep, from, game.state.turn_no]), 32)
+	confirm.disabled = _picked.size() != own.size()
+
+
 # ── Input ─────────────────────────────────────────────────────
 
 func _on_card(index: int) -> void:
-	if game.state.pending_loss.get("player_id", "") == _me and index in game.live_indices(game.player(_me)):
+	if _card_prompt() != "" and index in game.live_indices(game.player(_me)):
 		_loss_pick = index
 		Haptics.play("select")
 		_dirty = true
@@ -1426,19 +1708,25 @@ func _on_card(index: int) -> void:
 	_help = Control.new()
 	_help.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_over.add_child(_help)
-	UIKit.panel(_help, Rect2(430, 230, 500, 112), PANEL, GOLD)
-	UIKit.label(_help, "%s\n%s" % [data.attack, data.defense], Rect2(444, 236, 472, 100), 19)
+	UIKit.panel(_help, Rect2(380, 150, 550, 194), PANEL, GOLD)
+	UIKit.label(_help, "%s\n%s" % [data.attack, data.defense], Rect2(394, 156, 522, 182), 18)
 	UIKit.enter(_help, 0.0, Vector2(0, 14))
 	var shown := _help
-	get_tree().create_timer(3.5).timeout.connect(func():
+	get_tree().create_timer(maxf(3.5, (data.attack + data.defense).length() * 0.05)).timeout.connect(func():
 		if is_instance_valid(shown) and shown == _help:
 			_close_help())
 
 
-func _toggle_pick(index: int, keep: int) -> void:
+## Cards from index collected_from on are limited to one of them (Socialist).
+func _toggle_pick(index: int, keep: int, collected_from := 1000) -> void:
 	if index in _picked:
 		_picked.erase(index)
-	elif _picked.size() < keep:
+		Haptics.play("select")
+		_dirty = true
+		return
+	if index >= collected_from:
+		_picked = _picked.filter(func(i): return i < collected_from)
+	if _picked.size() < keep:
 		_picked.append(index)
 	else:
 		_picked.pop_front()  # a full hand swaps the oldest pick
@@ -1448,7 +1736,11 @@ func _toggle_pick(index: int, keep: int) -> void:
 
 
 func _on_action(action: String) -> void:
-	if action in CoupData.TARGETED:
+	if action == "taxAssignment":
+		_mode = "taxRole"
+		_mode_key = _moment()
+		_dirty = true
+	elif action in CoupData.TARGETED:
 		_mode = action
 		_mode_key = _moment()
 		_dirty = true

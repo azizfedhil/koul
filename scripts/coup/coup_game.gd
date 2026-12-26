@@ -20,7 +20,7 @@ var state: Dictionary = {}
 
 ## players: [{"id": "p1", "name": "...", "is_ai": false}, ...]
 func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
-	if players.size() < 2 or players.size() > 7:
+	if players.size() < 2 or players.size() > 6:
 		return false
 	var roles: Array = forced_roles.duplicate()
 	if roles.is_empty():
@@ -35,7 +35,7 @@ func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECO
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": 2,
 			"hand": [{"type": deck.pop_back(), "lost": false}, {"type": deck.pop_back(), "lost": false}]})
 	state = {
-		"extended": extended, "roles": roles, "deck": deck, "players": list,
+		"extended": extended, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
 		"turn_index": randi() % list.size(), "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
 		"bank": 50 - list.size() * 2, "log": "", "winner_id": "", "tax_assignments": [],
 		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
@@ -128,14 +128,13 @@ func claim_for(action: String) -> String:
 
 
 func block_roles(action: String) -> Array:
-	var steal_blockers: Array = ["customsOfficer"]
-	if captain_role() != "customsOfficer":
-		steal_blockers = [captain_role(), amb_role()].filter(func(r): return r in state.roles)
 	match action:
 		"foreignAid": return [duke_role()]
 		"assassinate": return ["contessa"]
-		"invoice": return [amb_role()]
-		"steal", "inquireExchange", "inquireInspect", "socialistShare": return steal_blockers
+		# An inheritance claim is not listed: it can only be challenged.
+		"taxAssignment": return ["customsOfficer"]
+		# Inquisitor and Socialist actions cannot be blocked.
+		"steal", "invoice": return [captain_role(), amb_role()].filter(func(r): return r in state.roles)
 		"jesterDisorder": return ["jester"] if "jester" in state.roles else []
 	return []
 
@@ -188,19 +187,20 @@ func _can_respond(id: String, window_id: String) -> bool:
 
 
 func can_challenge(id: String, window_id := "") -> bool:
-	return _can_respond(id, window_id) and (state.pending.stage == "block" or state.pending.claim != "")
+	return _can_respond(id, window_id) and (state.pending.stage == "block" or state.pending.claim != "") \
+		and id not in state.pending.passes  # passing is final
 
 
 func can_block(id: String, window_id := "") -> bool:
 	var p: Dictionary = state.pending
-	if not _can_respond(id, window_id) or p.stage != "" or p.block_roles.is_empty():
+	if not _can_respond(id, window_id) or p.stage != "" or p.block_roles.is_empty() or p.has("queued_block"):
 		return false
 	return p.action in ["foreignAid", "reactiveTax"] or p.target_id == "" or p.target_id == id
 
 
 func can_deflect(id: String) -> bool:
 	var p: Dictionary = state.pending
-	return not p.is_empty() and p.stage == "" and p.action == "assassinate" and p.can_deflect \
+	return not p.is_empty() and p.stage == "" and not p.has("queued_block") and p.action == "assassinate" and p.can_deflect \
 		and p.target_id == id and is_alive(id) and player(id).coins >= CoupData.DEFLECT_COST \
 		and alive_players().size() > 2
 
@@ -210,7 +210,16 @@ func can_deflect(id: String) -> bool:
 const MOVES := {"action": [TYPE_STRING, TYPE_STRING, TYPE_INT], "pass": [TYPE_STRING],
 	"block": [TYPE_STRING, TYPE_STRING], "challenge": [TYPE_STRING],
 	"deflect": [TYPE_STRING, TYPE_STRING], "loss": [TYPE_INT, TYPE_STRING],
-	"exchange": [TYPE_ARRAY, TYPE_STRING]}
+	"exchange": [TYPE_ARRAY, TYPE_STRING],
+	# New cards. The last value is always state.turn_no.
+	"tax": [TYPE_STRING, TYPE_INT],  # role to tax
+	"show": [TYPE_INT, TYPE_INT],  # examined player: hand index
+	"inspect": [TYPE_BOOL, TYPE_INT],  # inquisitor: force the swap?
+	"jester": [TYPE_INT, TYPE_INT, TYPE_INT],  # give, back
+	"give": [TYPE_STRING, TYPE_INT, TYPE_INT],  # "coin"/"card", hand index
+	"share": [TYPE_ARRAY, TYPE_ARRAY, TYPE_INT],  # own indices, giver ids
+	"estate": [TYPE_BOOL, TYPE_INT],  # claim or skip
+	"reactive": [TYPE_BOOL, TYPE_INT]}  # claim or pass
 
 
 ## Every move carries the turn or prompt it was made for, so a late or repeated
@@ -232,6 +241,17 @@ func apply(id: String, move: Array) -> bool:
 		"deflect": return deflect(id, move[1], move[2])
 		"loss": return choose_loss(id, move[1], move[2])
 		"exchange": return move[1].all(func(i): return i is int) and choose_exchange(id, move[1], move[2])
+	if move.back() != state.turn_no:
+		return false
+	match str(move[0]):
+		"tax": return start_action(id, "taxAssignment", "", move[1])
+		"show": return show_card(id, move[1])
+		"inspect": return resolve_inspect(id, move[1])
+		"jester": return resolve_jester(id, move[1], move[2])
+		"give": return share_choice(id, move[1], move[2])
+		"share": return resolve_share(id, move[1], move[2])
+		"estate": return claim_estate(id) if move[1] else skip_estate(id)
+		"reactive": return respond_reactive_tax(id, move[1])
 	return false
 
 
@@ -243,6 +263,25 @@ func autoplay(id: String) -> bool:
 		return choose_loss(id, live_indices(player(id)).pick_random())
 	if state.pending_exchange.get("player_id", "") == id:
 		return choose_exchange(id, range(state.pending_exchange.keep))  # keeps the same cards
+	if not state.pending_estate.is_empty():
+		return skip_estate(id)
+	if not state.pending_reactive_tax.is_empty():
+		return respond_reactive_tax(id, false)
+	var insp: Dictionary = state.pending_inspect
+	if not insp.is_empty():
+		if insp.hand_index < 0:
+			return show_card(id, live_indices(player(id)).pick_random())
+		return resolve_inspect(id, false)
+	if not state.pending_jester.is_empty():
+		var n := live_indices(player(id)).size()
+		return resolve_jester(id, n + 1, n)  # keeps their own hand
+	var share: Dictionary = state.pending_share
+	if not share.is_empty():
+		if share.actor_id == id:
+			return resolve_share(id, live_indices(player(id)), [])
+		if player(id).coins > 0:
+			return share_choice(id, "coin")
+		return share_choice(id, "card", live_indices(player(id)).pick_random())
 	if not state.pending.is_empty():
 		return id not in state.pending.passes and pass_response(id)
 	if is_busy() or current_player().id != id:
@@ -322,19 +361,41 @@ func pass_response(id: String, window_id := "") -> bool:
 func block(id: String, role := "", window_id := "") -> bool:
 	if not can_block(id, window_id):
 		return false
-	var p: Dictionary = state.pending.duplicate(true)
-	p.stage = "block"
-	p.blocker_id = id
-	p.block_role = role if role in p.block_roles else p.block_roles[0]
-	blocked.emit()
-	_open_window(p, "%s قال يسكّرها ب%s. %s ينجم يقوللو \"تكذب!\"." % [
-		player(id).name, CoupData.CARDS[p.block_role].name, player(p.actor_id).name])
+	var p: Dictionary = state.pending
+	var choice := {"id": id, "role": role if role in p.block_roles else p.block_roles[0]}
+	var paid := "%s/%s" % [id, choice.role]  # a reopened window must not charge twice
+	if paid not in p.taxed:
+		if not _pay_role_tax(player(id), choice.role):
+			changed.emit()
+			return false
+		p.taxed.append(paid)
+	# Everyone else gets to call the actor's claim before the block takes effect.
+	if p.claim != "" and responders().any(func(r): return r.id != id and r.id not in p.passes):
+		p.queued_block = choice
+		if id not in p.passes:
+			p.passes.append(id)
+	else:
+		_open_block(choice)
 	changed.emit()
 	return true
 
 
+func _open_block(choice: Dictionary) -> void:
+	var p: Dictionary = state.pending.duplicate(true)
+	p.erase("queued_block")
+	p.stage = "block"
+	p.blocker_id = choice.id
+	p.block_role = choice.role
+	blocked.emit()
+	_open_window(p, "%s قال يسكّرها ب%s. %s ينجم يقوللو \"تكذب!\"." % [
+		player(p.blocker_id).name, CoupData.CARDS[p.block_role].name, player(p.actor_id).name])
+
+
 func deflect(id: String, new_target_id: String, window_id := "") -> bool:
 	if not can_deflect(id) or (window_id != "" and window_id != state.pending.id) or not is_alive(new_target_id) or new_target_id in [id, state.pending.actor_id]:
+		return false
+	if not _pay_role_tax(player(id), "contessa", CoupData.DEFLECT_COST):
+		changed.emit()
 		return false
 	var p: Dictionary = state.pending.duplicate(true)
 	targeted.emit()
@@ -370,11 +431,14 @@ func challenge(id: String, window_id := "") -> bool:
 		if stage == "block":
 			action_played.emit(role, "block")
 			next = p.next
+			if p.action == "assassinate" and role == "contessa" and "customsOfficer" in state.roles:
+				next = {"type": "reactive", "actor_id": p.actor_id, "amount": 1, "next": p.next}
 		elif stage == "deflect":
 			next = {"type": "deflect", "pending": p, "proven": true}
 		elif not p.block_roles.is_empty():
 			var again := p.duplicate(true)
 			again.claim = ""
+			again.erase("queued_block")  # the blocker decides again
 			next = {"type": "reopen", "pending": again}
 		else:
 			next = {"type": "apply", "pending": p}
@@ -389,6 +453,10 @@ func challenge(id: String, window_id := "") -> bool:
 			_take_bank(CoupData.DEFLECT_COST)
 			var hit := _make_pending("assassinate", p.actor_id, claimant.id, "", [])
 			next = {"type": "apply", "pending": hit}
+		elif p.action == "estateClaim":
+			var estate: Dictionary = p.estate.duplicate(true)
+			estate.passed.append(claimant.id)  # a caught bluffer cannot claim again
+			next = {"type": "estate", "estate": estate}
 		elif p.action == "assassinate":
 			claimant.coins += thresholds().assassinate
 			_take_bank(thresholds().assassinate)
@@ -406,6 +474,9 @@ func challenge(id: String, window_id := "") -> bool:
 ## Everyone passed, or the response timer ran out.
 func _close_window() -> void:
 	var p: Dictionary = state.pending
+	if p.has("queued_block"):
+		_open_block(p.queued_block)
+		return
 	state.pending = {}
 	match p.stage:
 		"block": _accept_block(p)
@@ -444,7 +515,9 @@ func _apply(p: Dictionary) -> void:
 	var target := player(p.target_id)
 	var th := thresholds()
 	var shown: Array = {"tax": ["duke", "tax"], "steal": ["captain", "steal"], "exchange": ["ambassador", "exchange"],
-		"assassinate": ["assassin", "assassinate"], "coup": ["common", "coup"]}.get(p.action, [])
+		"assassinate": ["assassin", "assassinate"], "coup": ["common", "coup"],
+		"taxAssignment": ["customsOfficer", "action"], "reactiveTax": ["customsOfficer", "action"],
+		"inquireInspect": ["inquisitor", "action"]}.get(p.action, [])
 	if shown:
 		action_played.emit(shown[0], shown[1])
 	match p.action:
@@ -459,7 +532,8 @@ func _apply(p: Dictionary) -> void:
 			_say("%s كول بالشلغمي وخذا 3 فلوس." % actor.name, "good")
 		"bureaucratTax":
 			_gain(actor, 2)
-			_gain(target, 1)
+			if is_alive(p.target_id):  # may have died on a wrong challenge
+				_gain(target, 1)
 			_say("%s كول بالشيخ، خذا +2 وعطا +1 لـ%s." % [actor.name, target.name], "good")
 		"speculatorGamble":
 			var gain: int = mini(actor.coins, 5)
@@ -480,10 +554,12 @@ func _apply(p: Dictionary) -> void:
 		"inquireInspect":
 			var live := live_indices(target)
 			if not live.is_empty():
-				var index: int = live.pick_random()
+				# The examined player picks which card to show (show_card).
 				state.pending_inspect = {"actor_id": actor.id, "target_id": target.id,
-					"hand_index": index, "card_type": target.hand[index].type}
-				_say("%s يفحص كارطة %s. ينجم يجبره يبدّلها." % [actor.name, target.name])
+					"hand_index": -1, "card_type": ""}
+				_say("%s يفحص %s. %s يختار الكارطة الي يورّيها." % [actor.name, target.name, target.name])
+				if live.size() == 1:
+					show_card(target.id, live[0])
 				return
 		"jesterDisorder":
 			var live := live_indices(target)
@@ -558,6 +634,18 @@ func _after_loss(next: Dictionary) -> void:
 			_open_window(p, "%s ورّى الكارتة الصحيحة. مازال تنجم تتسكر كان عندكم الكارتة المناسبة." % player(p.actor_id).name)
 		"deflect":
 			_accept_deflect(next.pending, next.proven)
+		"reactive":
+			if is_alive(next.actor_id):
+				_open_reactive_tax(next.actor_id, next.amount, next.next)
+			else:
+				_after_loss(next.next)
+		"estate":
+			var estate: Dictionary = next.estate
+			if alive_players().all(func(a): return a.id in estate.passed):
+				_after_loss(estate.next)
+			else:
+				estate.time_left = CoupData.RESPONSE_SECONDS
+				state.pending_estate = estate
 		"loss":
 			if not _request_loss(next.target_id, next.reason, {"type": "turn"}):
 				_next_turn()
@@ -600,7 +688,8 @@ func _reveal(p: Dictionary, index: int) -> void:
 		return
 	state.tax_assignments = state.tax_assignments.filter(func(t): return t.officer_id != p.id)
 	if p.coins > 0 and "lawyer" in state.roles:
-		state.pending_estate = {"eliminated_id": p.id, "coins": p.coins, "next": {}}
+		state.pending_estate = {"eliminated_id": p.id, "coins": p.coins, "next": {}, "passed": [],
+			"time_left": CoupData.RESPONSE_SECONDS}
 		p.coins = 0
 		_say("%s خرج وعندو فلوس. أي لاعب ينجم يدعي الكبران ويطالب بالميراث!" % p.name)
 
@@ -609,10 +698,14 @@ func _reveal(p: Dictionary, index: int) -> void:
 
 func claim_estate(id: String) -> bool:
 	var estate: Dictionary = state.pending_estate
-	if estate.is_empty() or not is_alive(id):
+	if estate.is_empty() or not is_alive(id) or id in estate.passed:
+		return false
+	if not _pay_role_tax(player(id), "lawyer"):
+		changed.emit()
 		return false
 	state.pending_estate = {}
 	var p := _make_pending("estateClaim", id, "", "lawyer", [])
+	p.estate = estate
 	p.coins = estate.coins
 	p.next = estate.next
 	_open_window(p, "%s يدعي الكبران ويطالب بميراث %s (%d فلوس). تقدر تكذّبو!" % [
@@ -623,17 +716,21 @@ func claim_estate(id: String) -> bool:
 
 func skip_estate(id: String) -> bool:
 	var estate: Dictionary = state.pending_estate
-	if estate.is_empty() or not is_alive(id):
+	if estate.is_empty() or not is_alive(id) or id in estate.passed:
 		return false
-	state.pending_estate = {}
-	_say("حتى واحد ما طالب بالتركة")
-	_after_loss(estate.next)
+	estate.passed.append(id)
+	# The offer stays open until everyone still playing has skipped.
+	if alive_players().all(func(a): return a.id in estate.passed):
+		state.pending_estate = {}
+		_say("حتى واحد ما طالب بالتركة")
+		_after_loss(estate.next)
 	changed.emit()
 	return true
 
 
 func _open_reactive_tax(actor_id: String, amount: int, next: Dictionary) -> void:
-	state.pending_reactive_tax = {"actor_id": actor_id, "amount": amount, "next": next, "passed": []}
+	state.pending_reactive_tax = {"actor_id": actor_id, "amount": amount, "next": next, "passed": [],
+		"time_left": CoupData.RESPONSE_SECONDS}
 	_say("سي فلان: هل تدعي الضريبة؟ (+%d فلوس من %s)" % [amount, player(actor_id).name])
 
 
@@ -643,6 +740,9 @@ func respond_reactive_tax(id: String, claim: bool) -> bool:
 	if rt.is_empty() or id == rt.actor_id or not is_alive(id) or id in rt.passed:
 		return false
 	if claim:
+		if not _pay_role_tax(player(id), "customsOfficer"):
+			changed.emit()
+			return false
 		state.pending_reactive_tax = {}
 		var p := _make_pending("reactiveTax", id, rt.actor_id, "customsOfficer", ["customsOfficer"])
 		p.amount = rt.amount
@@ -694,13 +794,28 @@ func choose_exchange(id: String, indices: Array, prompt_id := "") -> bool:
 	return true
 
 
+func show_card(id: String, hand_index: int) -> bool:
+	var insp: Dictionary = state.pending_inspect
+	if insp.is_empty() or insp.target_id != id or insp.hand_index >= 0 or hand_index not in live_indices(player(id)):
+		return false
+	insp.hand_index = hand_index
+	insp.card_type = player(id).hand[hand_index].type
+	changed.emit()
+	return true
+
+
 func resolve_inspect(id: String, force_swap: bool) -> bool:
 	var insp: Dictionary = state.pending_inspect
-	if insp.is_empty() or insp.actor_id != id:
+	if insp.is_empty() or insp.actor_id != id or insp.hand_index < 0:
 		return false
 	var target := player(insp.target_id)
 	if force_swap and not target.hand[insp.hand_index].lost:
-		_prove_and_replace_at(target, insp.hand_index)
+		# Draw before returning the old card, so it cannot come straight back.
+		if not state.deck.is_empty():
+			var old: String = target.hand[insp.hand_index].type
+			target.hand[insp.hand_index].type = state.deck.pop_back()
+			state.deck.append(old)
+			state.deck.shuffle()
 		_say("%s خلّى %s يبدّل كارطتو." % [player(id).name, target.name])
 	else:
 		_say("%s شاف كارطة %s وما عملش شي." % [player(id).name, target.name])
@@ -710,22 +825,26 @@ func resolve_inspect(id: String, force_swap: bool) -> bool:
 	return true
 
 
-## keep: 0 = the deck card, 1 = the card taken from the target.
-func resolve_jester(id: String, keep: int, hand_index: int) -> bool:
+## Pool: the actor's live cards, then the deck card, then the taken card.
+## "give" goes back to the target, "back" goes to the deck, the actor keeps the rest.
+func resolve_jester(id: String, give: int, back: int) -> bool:
 	var j: Dictionary = state.pending_jester
-	if j.is_empty() or j.actor_id != id or keep not in [0, 1] or hand_index not in live_indices(player(id)):
+	if j.is_empty() or j.actor_id != id:
 		return false
 	var actor := player(id)
+	var live := live_indices(actor)
+	var pool: Array = live.map(func(i): return actor.hand[i].type) + j.temps
+	if give == back or give not in range(pool.size()) or back not in range(pool.size()):
+		return false
+	var kept: Array = []
+	for i in pool.size():
+		if i != give and i != back:
+			kept.append(pool[i])
+	for n in live.size():
+		actor.hand[live[n]].type = kept[n]
 	var target := player(j.target_id)
-	var old: String = actor.hand[hand_index].type
-	actor.hand[hand_index].type = j.temps[keep]
-	if keep == 0:
-		# Target keeps its card; the actor's old one returns to the deck.
-		state.deck.append(old)
-	else:
-		# Target gets the actor's old card; the drawn card returns to the deck.
-		target.hand[j.target_index].type = old
-		state.deck.append(j.temps[0])
+	target.hand[j.target_index].type = pool[give]
+	state.deck.append(pool[back])
 	state.deck.shuffle()
 	state.pending_jester = {}
 	_say("%s عمل فوضى مع %s. الكوارط اختلطت!" % [actor.name, target.name])
@@ -734,10 +853,12 @@ func resolve_jester(id: String, keep: int, hand_index: int) -> bool:
 	return true
 
 
-## take: "coin", "card" (with hand_index) or "" to give nothing.
+## take: "coin" or "card" (with hand_index). Every opponent must give one.
 func share_choice(id: String, take: String, hand_index := -1) -> bool:
 	var s: Dictionary = state.pending_share
-	if s.is_empty() or id not in s.opponents or s.choices.has(id) or take not in ["coin", "card", ""]:
+	if s.is_empty() or id not in s.opponents or s.choices.has(id) or take not in ["coin", "card"]:
+		return false
+	if take == "coin" and player(id).coins < 1:
 		return false
 	if take == "card" and hand_index not in live_indices(player(id)):
 		return false
@@ -752,10 +873,12 @@ func share_ready() -> bool:
 
 
 ## The actor picks from their own live cards and the ones handed over.
-## They must keep as many cards as they had live.
+## They must keep as many cards as they had live, at most one of them collected.
 func resolve_share(id: String, keep_hand_indices: Array, keep_from_ids: Array) -> bool:
 	var s: Dictionary = state.pending_share
 	if not share_ready() or s.actor_id != id:
+		return false
+	if keep_from_ids.filter(func(o): return o in s.choices and s.choices[o].take == "card").size() > 1:
 		return false
 	var actor := player(id)
 	var live := live_indices(actor)
@@ -776,9 +899,10 @@ func resolve_share(id: String, keep_hand_indices: Array, keep_from_ids: Array) -
 			opp.coins -= 1
 			actor.coins += 1
 	if not slots.is_empty():
-		actor.hand = actor.hand.filter(func(c): return c.lost)
-		for type in kept:
-			actor.hand.append({"type": type, "lost": false})
+		for n in live.size():
+			actor.hand[live[n]].type = kept[n]
+		if not state.deck.is_empty():
+			unkept.append(state.deck.pop_back())
 		unkept.shuffle()
 		slots.shuffle()
 		for slot in slots:
@@ -803,13 +927,31 @@ func tick(delta: float) -> void:
 		if state.pending.time_left <= 0.0:
 			_close_window()
 			changed.emit()
+	elif not state.pending_estate.is_empty():
+		state.pending_estate.time_left -= delta
+		if state.pending_estate.time_left <= 0.0:
+			var next: Dictionary = state.pending_estate.next
+			state.pending_estate = {}
+			_say("حتى واحد ما طالب بالتركة")
+			_after_loss(next)
+			changed.emit()
+	elif not state.pending_reactive_tax.is_empty():
+		state.pending_reactive_tax.time_left -= delta
+		if state.pending_reactive_tax.time_left <= 0.0:
+			var next: Dictionary = state.pending_reactive_tax.next
+			state.pending_reactive_tax = {}
+			_after_loss(next)
+			changed.emit()
 	elif not is_busy():
 		state.turn_time_left -= delta
 		if state.turn_time_left <= 0.0:
 			var actor := current_player()
-			_gain(actor, 1)
-			_say("%s فات الوقت، خذا شهرية +1 وعدّى الدور." % actor.name)
-			_next_turn()
+			if actor.coins >= thresholds().must_coup:
+				autoplay(actor.id)  # a forced coup cannot be timed out
+			else:
+				_gain(actor, 1)
+				_say("%s فات الوقت، خذا شهرية +1 وعدّى الدور." % actor.name)
+				_next_turn()
 			changed.emit()
 
 
@@ -818,7 +960,7 @@ func tick(delta: float) -> void:
 func _make_pending(action: String, actor_id: String, target_id: String, claim: String, blockers: Array) -> Dictionary:
 	return {"action": action, "actor_id": actor_id, "target_id": target_id, "claim": claim,
 		"block_roles": blockers, "stage": "", "passes": [], "can_deflect": true, "tax_role": "",
-		"amount": 0, "coins": 0, "next": {"type": "turn"}, "id": "", "time_left": 0.0}
+		"amount": 0, "coins": 0, "taxed": [], "next": {"type": "turn"}, "id": "", "time_left": 0.0}
 
 
 func _new_id() -> String:
