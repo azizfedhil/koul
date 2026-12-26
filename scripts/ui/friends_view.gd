@@ -11,12 +11,15 @@ var _mine: Label
 var _status: Label
 var _list: VBoxContainer
 var _busy := false
+var _room := ""  # set when the window is for inviting into this room
+var _sent := {}  # friend codes already invited
 
 
-static func create() -> Modal:
-	var modal := Modal.new("الأصحاب", Rect2(170, 30, 620, 480))
+static func create(room := "") -> Modal:
+	var modal := Modal.new("انفيتي" if room else "الأصحاب", Rect2(170, 30, 620, 480))
 	var view := FriendsView.new()
 	view._modal = modal
+	view._room = room
 	modal.add_child(view)
 	return modal
 
@@ -24,6 +27,16 @@ static func create() -> Modal:
 func _ready() -> void:
 	add_child(_link)
 	var panel := _modal.panel
+	if _room != "":
+		_status = UIKit.label(panel, "", Rect2(20, 52, 580, 28), 20)
+		_list = _modal._scroll(Rect2(30, 90, 560, 374))
+		var timer := Timer.new()  # who is available changes while the window is open
+		timer.wait_time = 5.0
+		timer.autostart = true
+		timer.timeout.connect(_show_invitable)
+		add_child(timer)
+		_show_invitable()
+		return
 	UIKit.label(panel, "كود الأصحاب متاعك (أعطيه لأصحابك)", Rect2(20, 52, 580, 28), 20)
 	_mine = UIKit.heading(UIKit.label(panel, "...", Rect2(180, 82, 260, 44), 36, UIKit.BRASS))
 	UIKit.button(panel, "انسخ", Rect2(60, 85, 100, 38), UIKit.SLATE, func():
@@ -80,6 +93,35 @@ func _refresh() -> void:
 	if data.requests.is_empty() and data.friends.is_empty():
 		var row := _row()
 		_who(row, {}, "ما عندك حتى صاحب توّا", UIKit.PARCHMENT)
+
+
+func _show_invitable() -> void:
+	if _busy:
+		return
+	var data: Variant = await _ask("koul_invite_list")
+	if not data is Array:
+		return
+	for row in _list.get_children():
+		row.hide()
+		row.queue_free()
+	for person: Dictionary in data:
+		var row := _row()
+		var sent: bool = person.code in _sent
+		var button := _action(row, "تبعث ✓" if sent else "انفيتي", UIKit.MINT, _invite.bind(person.code))
+		button.disabled = sent or not person.online
+		_who(row, person, "  (متوفر)" if person.online else "  (غايب)", UIKit.PARCHMENT)
+	if data.is_empty():
+		_who(_row(), {}, "ما عندك حتى صاحب توّا", UIKit.PARCHMENT)
+
+
+func _invite(friend: String) -> void:
+	_sent[friend] = true
+	var result: Variant = await _ask("koul_invite", {"p_friend": friend, "p_room": _room})
+	if result is bool and result:
+		_status.text = "تبعث الانفيتي"
+	else:
+		_sent.erase(friend)
+	_show_invitable()
 
 
 func _add(field: LineEdit) -> void:

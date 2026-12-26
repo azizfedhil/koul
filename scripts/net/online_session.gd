@@ -58,6 +58,8 @@ var _joined := ""  # match this account has entered
 var _reported := ""
 var _rank_busy := false
 var _rank_wait := 0.0
+var _scored := ""  # match whose results are in _deltas
+var _deltas := {}  # seat id -> ELO change
 
 
 static func _token(length: int) -> String:
@@ -317,9 +319,12 @@ func _rank(delta: float) -> void:
 		order.append(game.state.winner_id)
 		order.reverse()
 		args["p_order"] = order.filter(func(id): return not str(id).begins_with("ai_"))
+	elif game.state.winner_id != "" and _scored != match_id and (not is_host or _reported == match_id):
+		function = "koul_match_ratings"
 	else:
 		return
-	args["p_code"] = Account.code()
+	if function != "koul_match_ratings":
+		args["p_code"] = Account.code()
 	_rank_busy = true
 	var reply: Dictionary = await link.call_function(function, args)
 	_rank_busy = false
@@ -327,8 +332,22 @@ func _rank(delta: float) -> void:
 		_rank_wait = 10.0
 	elif function == "koul_join":
 		_joined = match_id
-	else:
+	elif function == "koul_finish":
 		_reported = match_id
+	elif reply.data is Dictionary and reply.data.done:
+		_scored = match_id
+		_deltas = {}
+		for entry: Dictionary in reply.data.players:
+			if entry.delta != null:
+				_deltas[entry.seat] = entry.delta
+		changed.emit()
+	else:
+		_rank_wait = 2.0  # the host has not reported yet
+
+
+## This player's ELO change in the finished match, or null when there is none.
+func delta_of(id: String) -> Variant:
+	return _deltas.get(id) if game.state.get("match", "") == _scored else null
 
 
 # ── Host ──────────────────────────────────────────────────────

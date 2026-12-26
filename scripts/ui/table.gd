@@ -27,7 +27,7 @@ const SEAT_TURN := [PI / 2, 0.0, 0.0, 0.0, -PI / 2]
 const PLATES := [Vector2(820, 300), Vector2(657, 140), Vector2(417, 140), Vector2(177, 140), Vector2(12, 300)]
 const PLATE := Vector2(128, 44)
 const Fx := preload("res://scripts/ui/fx.gd")
-const DRAWER_HEIGHT := 174.0
+const DRAWER_HEIGHT := 216.0
 const COLORS := {"tax": ORANGE, "assassinate": RED, "coup": RED, "steal": BLUE, "exchange": GREEN,
 	"bureaucratTax": ORANGE, "speculatorGamble": ORANGE, "invoice": BLUE, "taxAssignment": BLUE,
 	"inquireExchange": GREEN, "inquireInspect": GREEN, "jesterDisorder": GREEN, "socialistShare": GREEN}
@@ -170,6 +170,11 @@ func _ready() -> void:
 		if action == "coup":
 			_callout("Coup!", Color("ff4a38")))
 	game.action_played.connect(func(role, anim): _queue.append(role + "/" + anim))
+	var watch := InviteWatch.new()
+	watch.on_menu = func(): return is_instance_valid(_menu) and (_online == null or _online.code == "")
+	watch.free_to_ask = func(): return _modal == null
+	watch.invited.connect(_on_invited)
+	add_child(watch)
 	_open_menu()
 
 
@@ -286,6 +291,31 @@ func _open_pool() -> void:
 	_show_modal(Modal.pool(game.state.roles))
 
 
+func _open_players() -> void:
+	_close_help()
+	_show_modal(PlayersView.create(game.state.players, game.state.get("match", ""), _me))
+
+
+func _on_invited(from: String, room: String) -> void:
+	var modal := Modal.new("انفيتي", Rect2(250, 160, 460, 210))
+	var who := UIKit.ltr(from if from else "صاحبك")
+	UIKit.rtl(UIKit.label(modal.panel, "%s يحبك تلعب معاه" % who, Rect2(20, 62, 420, 50), 28))
+	UIKit.button(modal.panel, "ادخل", Rect2(240, 128, 190, 60), GREEN, func():
+		modal.close()
+		_join_invite(room), 28)
+	UIKit.button(modal.panel, "لا", Rect2(30, 128, 190, 60), RED, modal.close, 28)
+	_show_modal(modal)
+	_audio.play("player_targeted")
+
+
+## With no name typed yet, the online screen asks for one and keeps the room code.
+func _join_invite(room: String) -> void:
+	if not is_instance_valid(_menu):
+		return
+	var who: String = _menu.get("player_name") if _online else _menu.get("_settings").name
+	_open_online(who.strip_edges(), "", room)
+
+
 ## One step back: close a window, cancel a choice, or ask about leaving.
 func _back(may_quit := false) -> void:
 	if _modal:
@@ -397,7 +427,7 @@ func _open_menu() -> void:
 	add_child(menu)
 
 
-func _open_online(player_name: String, message := "") -> void:
+func _open_online(player_name: String, message := "", invite_room := "") -> void:
 	_clear_view()
 	if _online:
 		_online.queue_free()
@@ -413,15 +443,17 @@ func _open_online(player_name: String, message := "") -> void:
 		_me = _online.my_id
 		_dirty = true)
 	_online.closed.connect(func(reason: String): _open_online(player_name, reason))
-	_show_lobby(player_name, message)
+	_show_lobby(player_name, message, invite_room)
 
 
-func _show_lobby(player_name: String, message: String) -> void:
+func _show_lobby(player_name: String, message: String, invite_room := "") -> void:
 	_clear_view()
 	var menu := OnlineMenu.new()
 	menu.session = _online
 	menu.player_name = player_name
 	menu.message = message
+	menu.invite_room = invite_room
+	menu.invite.connect(func(): _show_modal(FriendsView.create(_online.code)))
 	menu.seconds = _turn_seconds
 	menu.back.connect(_leave_online)
 	menu.settings.connect(_open_settings)
@@ -676,6 +708,7 @@ func _redraw() -> void:
 	_update_log()
 	_draw_controls()
 	_draw_win()
+	_show_deltas()
 
 	# the glowing frame follows whoever we are waiting on
 	_glow = null
@@ -767,6 +800,7 @@ func _build_drawer() -> void:
 		["إعدادات", GREY, _open_settings],
 		["السجل", GREY, _open_log],
 		["كيفاش؟", GREY, _open_how_to],
+		["اللاعبين", GREY, _open_players],
 		["اخرج", RED, _on_menu_button],
 	]
 	for i in items.size():
@@ -972,6 +1006,24 @@ func _draw_win() -> void:
 			fall.tween_interval(randf() * 0.8)
 			fall.tween_property(coin, "position:y", 560.0, randf_range(0.9, 1.6)).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 			fall.tween_callback(coin.queue_free)
+
+
+## Each player's ELO change by their name, once the server has worked it out.
+func _show_deltas() -> void:
+	if _win == null or _online == null or _win.has_meta("deltas"):
+		return
+	for p: Dictionary in game.state.players:
+		var delta: Variant = _online.delta_of(p.id)
+		if delta == null:
+			continue
+		_win.set_meta("deltas", true)
+		var at := Vector2(62, 368)  # above my coins
+		if p.id != _me:
+			at = PLATES[_seat_index(p.id)] + Vector2(14, -32)
+		var box := Rect2(at, Vector2(100, 28))
+		UIKit.panel(_win, box, PANEL)
+		var line := UIKit.label(_win, "%+d ELO" % delta, box, 22, AccountView.GOOD if delta >= 0 else AccountView.BAD)
+		line.text_direction = Control.TEXT_DIRECTION_LTR
 
 
 ## A sprite in the table layer, at the same pixel size as the seats.

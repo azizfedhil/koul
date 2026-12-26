@@ -3,6 +3,7 @@ extends Control
 
 signal back
 signal settings
+signal invite
 
 const GOLD := Color("ffc94a")
 const CREAM := Color("f3e3c0")
@@ -15,6 +16,7 @@ var session: OnlineSession
 var player_name := ""
 var seconds := 60.0
 var message := ""
+var invite_room := ""  # set when I accepted an invite
 var _code := ""
 var _bots := 0
 var _busy := false
@@ -22,9 +24,11 @@ var _busy := false
 
 func _ready() -> void:
 	size = Vector2(960, 540)
-	_code = OnlineSession.last_room()
+	_code = invite_room if invite_room else OnlineSession.last_room()
 	session.changed.connect(_draw_menu)
 	_draw_menu()
+	if invite_room:
+		_enter(false)
 
 
 func _draw_menu() -> void:
@@ -68,6 +72,7 @@ func _draw_lobby() -> void:
 		DisplayServer.clipboard_set(session.code)
 		copy.text = "تنسخ ✓"
 		Haptics.play("select"))
+	_button("انفيتي", Rect2(250, 36, 90, 44), BLUE, invite.emit)
 	var y := 100.0
 	for s in session.seats:
 		var note := "" if session.is_online(s.id) else "  (مقطوع)"
