@@ -65,6 +65,25 @@ func rooms(method: int, query: String, body: Variant = null) -> Dictionary:
 	return {"ok": ok, "rows": clean(data) if ok and data is Array else []}
 
 
+## Calls a database function. Returns {"ok": bool, "data": Variant}.
+func call_function(function: String, args: Dictionary) -> Dictionary:
+	var http := HTTPRequest.new()
+	http.timeout = 10.0
+	add_child(http)
+	var headers := PackedStringArray(["apikey: " + KEY, "Content-Type: application/json"])
+	if http.request(URL + "/rest/v1/rpc/" + function, headers, HTTPClient.METHOD_POST,
+			JSON.stringify(args)) != OK:
+		http.queue_free()
+		return {"ok": false, "data": null}
+	var reply: Array = await http.request_completed
+	http.queue_free()
+	var ok: bool = reply[0] == HTTPRequest.RESULT_SUCCESS and reply[1] >= 200 and reply[1] < 300
+	var text: String = reply[3].get_string_from_utf8()
+	if not ok:
+		push_warning("Supabase %s failed (%d): %s" % [function, reply[1], text])
+	return {"ok": ok, "data": clean(JSON.parse_string(text)) if ok and text != "" else null}
+
+
 # ── Realtime channel ──────────────────────────────────────────
 
 ## Stays connected (and reconnects) until close().

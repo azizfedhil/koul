@@ -53,6 +53,11 @@ var _age := 0.0  # seconds since the host was last heard
 var _check := 0.0
 var _seen_event := 0
 var _shape := ""
+# Ratings.
+var _joined := ""  # match this account has entered
+var _reported := ""
+var _rank_busy := false
+var _rank_wait := 0.0
 
 
 static func _token(length: int) -> String:
@@ -253,6 +258,9 @@ func start_game(bots: int, seconds: float) -> void:
 	_events.clear()
 	_away.clear()
 	game.start(seats, false, seconds, [] if extended_cards else CoupData.CLASSIC_ROLES)
+	# Only games between real people are rated.
+	if table.filter(func(s): return not s.is_ai).size() >= 2:
+		game.state["match"] = Account.uuid()
 	phase = "game"
 	_touch()
 	started.emit()
@@ -275,6 +283,7 @@ func _process(delta: float) -> void:
 	if code == "":
 		return
 	_clock += delta
+	_rank(delta)
 	if is_host:
 		if _send_now or _clock >= SYNC_SECONDS:
 			_broadcast()
@@ -287,6 +296,39 @@ func _process(delta: float) -> void:
 	if code != "" and status() != _status:
 		_status = status()
 		changed.emit()
+
+
+# ── Ratings ───────────────────────────────────────────────────
+
+## Everyone enters the match; the host reports the result. Failures are retried.
+func _rank(delta: float) -> void:
+	_rank_wait -= delta
+	var match_id: String = game.state.get("match", "") if phase == "game" else ""
+	if match_id == "" or _rank_busy or _rank_wait > 0.0:
+		return
+	var function := ""
+	var args := {"p_match": match_id}
+	if _joined != match_id:
+		function = "koul_join"
+		args.merge({"p_seat": my_id, "p_host": is_host, "p_name": my_name})
+	elif is_host and game.state.winner_id != "" and _reported != match_id:
+		function = "koul_finish"
+		var order: Array = game.state.out_order.duplicate()
+		order.append(game.state.winner_id)
+		order.reverse()
+		args["p_order"] = order.filter(func(id): return not str(id).begins_with("ai_"))
+	else:
+		return
+	args["p_code"] = Account.code()
+	_rank_busy = true
+	var reply: Dictionary = await link.call_function(function, args)
+	_rank_busy = false
+	if not reply.ok:
+		_rank_wait = 10.0
+	elif function == "koul_join":
+		_joined = match_id
+	else:
+		_reported = match_id
 
 
 # ── Host ──────────────────────────────────────────────────────

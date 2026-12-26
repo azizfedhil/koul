@@ -37,7 +37,7 @@ func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECO
 	state = {
 		"extended": extended, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
 		"turn_index": randi() % list.size(), "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
-		"bank": 50 - list.size() * 2, "log": "", "winner_id": "", "tax_assignments": [],
+		"bank": 50 - list.size() * 2, "log": "", "winner_id": "", "out_order": [], "tax_assignments": [],
 		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
 		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
 		"next_window": 0, "turn_no": 0,
@@ -686,6 +686,7 @@ func _reveal(p: Dictionary, index: int) -> void:
 	_say("%s خسر %s%s" % [p.name, CoupData.CARDS[type].name, " وخرج من الطرح" if out else ""], "bad")
 	if not out:
 		return
+	state.out_order.append(p.id)
 	state.tax_assignments = state.tax_assignments.filter(func(t): return t.officer_id != p.id)
 	if p.coins > 0 and "lawyer" in state.roles:
 		state.pending_estate = {"eliminated_id": p.id, "coins": p.coins, "next": {}, "passed": [],

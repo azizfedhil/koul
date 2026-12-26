@@ -6,6 +6,7 @@ signal online(player_name: String, seconds: float, extended: bool)
 signal settings
 signal how_to(extended: bool)
 signal details(role: String)
+signal account(player_name: String)
 
 const SAVE := "user://menu.cfg"
 const GOLD := Color("ffc94a")
@@ -76,6 +77,7 @@ func _ready() -> void:
 
 	UIKit.enter(panel, 0.05, Vector2(-60, 0))
 	var desktop := OS.has_feature("pc")
+	UIKit.button(self, "حسابي", Rect2(856, 8, 96, 34), UIKit.SLATE, func(): account.emit(_settings.name), 20)
 	UIKit.button(self, "الإعدادات", Rect2(528, 310, 120, 38) if desktop else Rect2(562, 310, 150, 38),
 		UIKit.SLATE, settings.emit, 22)
 	UIKit.button(self, "كيفاش تلعب؟", Rect2(792, 310, 142, 38) if desktop else Rect2(724, 310, 176, 38),

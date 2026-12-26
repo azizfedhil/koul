@@ -289,7 +289,11 @@ func _open_pool() -> void:
 ## One step back: close a window, cancel a choice, or ask about leaving.
 func _back(may_quit := false) -> void:
 	if _modal:
-		_modal.close()
+		var top := _modal
+		for child in _modal.get_children():  # a window opened from this one, like the friends list
+			if child is Modal and not child.is_queued_for_deletion():
+				top = child
+		top.close()
 	elif is_instance_valid(_menu):
 		# only Android's button leaves from a menu; Escape does nothing there
 		if may_quit and _online:
@@ -376,6 +380,7 @@ func _open_menu() -> void:
 		_new_game())
 	menu.settings.connect(_open_settings)
 	menu.details.connect(func(role: String): _show_modal(Modal.card_info(role)))
+	menu.account.connect(func(player_name: String): _show_modal(AccountView.create(player_name)))
 	menu.how_to.connect(func(extended: bool):
 		var roles: Array = CoupData.CLASSIC_ROLES
 		if extended:
