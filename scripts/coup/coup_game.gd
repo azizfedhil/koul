@@ -149,6 +149,7 @@ func _deal_round() -> void:
 	state.claims = {}  # new hands
 	state.denied = {}
 	state.avoided = {}
+	state.stops = {}
 	bot_memory.clear()
 	state.turn_no += 1  # keeps counting across rounds, so old clicks stay old
 	state.turn_time_left = state.turn_seconds
@@ -160,6 +161,9 @@ func _end_round(winner_id: String) -> void:
 	var duel: Dictionary = state.duel
 	duel.wins[winner_id] += 1
 	duel.last = duel.picks.duplicate(true)
+	for id in duel.picks:
+		for role in duel.picks[id]:
+			_count("picked", "%s|%s" % [id, role])
 	for p in state.players:
 		if p.id != winner_id:
 			duel.loser = p.id
@@ -553,6 +557,11 @@ func start_action(actor_id: String, action: String, target_id := "", tax_role :=
 	if target_id != "" and action != "coup":  # a coup has its own sound
 		targeted.emit()
 	var p := _make_pending(action, actor_id, target_id, claim, block_roles(action))
+	if action in ["steal", "invoice", "assassinate"]:
+		_count("faced", "%s|%s" % [target_id, action])
+	elif action == "foreignAid":
+		for o in foes(actor_id):
+			_count("faced", "%s|%s" % [o.id, action])
 	p.tax_role = tax_role
 	if claim == "" and p.block_roles.is_empty():
 		_apply(p)
@@ -608,6 +617,7 @@ func block(id: String, role := "", window_id := "") -> bool:
 			changed.emit()
 			return false
 		p.taxed.append(paid)
+		_count("blocked", "%s|%s" % [id, p.action])
 	# Everyone else gets to call the actor's claim before the block takes effect.
 	if p.claim != "" and responders().any(func(r): return r.id != id and r.id not in p.passes):
 		p.queued_block = choice
@@ -639,6 +649,7 @@ func deflect(id: String, new_target_id: String, window_id := "") -> bool:
 		return false
 	var p: Dictionary = state.pending.duplicate(true)
 	targeted.emit()
+	_count("blocked", "%s|assassinate" % id)
 	player(id).coins -= CoupData.DEFLECT_COST
 	_pay_bank(CoupData.DEFLECT_COST)
 	p.merge({"stage": "deflect", "deflector_id": id, "deflect_target_id": new_target_id,
@@ -734,6 +745,7 @@ func _close_window() -> void:
 
 func _accept_block(p: Dictionary) -> void:
 	action_played.emit(p.block_role, "block")
+	_count("stops", "%s|%s|%s" % [p.actor_id, p.action, p.blocker_id])
 	_say("%s سكّرها. الأكشن مات غادي." % player(p.blocker_id).name, "good")
 	if p.action == "assassinate" and p.block_role == "contessa" and "customsOfficer" in state.roles:
 		_open_reactive_tax(p.actor_id, 1, {"type": "turn"})
@@ -1254,7 +1266,12 @@ func _note_claim(id: String, role: String) -> void:
 		state.claims = {}
 	if not state.claims.has(id):
 		state.claims[id] = {}
-	state.claims[id][role] = true
+	var said: Dictionary = state.claims[id]
+	var fresh := not said.has(role)
+	said[role] = int(said.get(role, 0)) + 1
+	# More roles than cards: at least one of them was a lie.
+	if fresh and said.size() > live_indices(player(id)).size():
+		_count("overclaims", id)
 	_count("claim_count", id)
 	state.windows = state.get("windows", 0) + 1
 
@@ -1298,6 +1315,10 @@ func _forget(id: String, role := "") -> void:
 	if role == "":
 		state.get("denied", {}).erase(id)
 		state.get("avoided", {}).erase(id)
+		var stops: Dictionary = state.get("stops", {})
+		for key in stops.keys():
+			if key.ends_with("|" + id):
+				stops.erase(key)
 	var claims: Dictionary = state.get("claims", {})
 	if role == "":
 		claims.erase(id)

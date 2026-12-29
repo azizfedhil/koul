@@ -19,10 +19,133 @@ const VALUES := {"duke": 6.0, "bureaucrat": 5.5, "speculator": 4.0, "assassin": 
 ## Strength of holding 0 to 3 cards, before coins.
 const CARD_POWER := [0.0, 1.0, 2.2, 3.3]
 ## How sharply the best move is preferred. Lower is stricter.
-const TEMPERATURE := 0.008
+const TEMPERATURE := 0.012
 
 ## What human players did in earlier games of this session, by player id.
 static var _profiles: Dictionary = {}
+## Per player: Vector2(coins a turn, coins needed to strike), for _eval.
+static var _tempo: Dictionary = {}
+
+
+static func _read_tempo(game: CoupGame, me: String) -> void:
+	_tempo.clear()
+	var th: Dictionary = game.thresholds()
+	var hand := _hand(game, me)
+	var duke: String = game.duke_role()
+	for p in game.state.players:
+		var money: float = 1.0 if duke in hand else 0.0
+		var killer: float = 1.0 if "assassin" in hand else 0.0
+		if p.id != me:
+			money = _belief(game, me, p.id, duke)
+			killer = _belief(game, me, p.id, "assassin")
+		var boost: float = {"duke": 1.4, "bureaucrat": 0.8, "speculator": 1.6}.get(duke, 1.4)
+		_tempo[p.id] = Vector2(1.6 + boost * money, lerpf(th.coup, th.assassinate, killer))
+	_read_powers(game, me)
+
+
+# ── Looking ahead, one against one ────────────────────────────
+# Both sides play out the next turns, each picking its best line. Unsure
+# cards and blocks count as chances.
+
+const DEPTH := 8
+## For [this bot, the foe]: chances of [money card, assassin, steal, stops a kill, stops a steal].
+static var _powers: Array = []
+static var _memo: Dictionary = {}
+static var _coup := 7
+static var _kill := 3
+static var _cap := 12
+static var _duke := "duke"
+
+
+static func _read_powers(game: CoupGame, me: String) -> void:
+	_memo.clear()
+	_powers.clear()
+	var foes: Array = game.foes(me)
+	if foes.size() != 1:
+		return
+	var foe: String = foes[0].id
+	var hand := _hand(game, me)
+	var captain: String = game.captain_role()
+	var steals := captain != "customsOfficer"
+	_duke = game.duke_role()
+	var th: Dictionary = game.thresholds()
+	_coup = th.coup
+	_kill = th.assassinate
+	_cap = th.must_coup + 2
+	var mine: Array = [1.0 if _duke in hand else 0.15, 1.0 if "assassin" in hand else 0.1,
+		(1.0 if captain in hand else 0.15) if steals else 0.0, 1.0 if "contessa" in hand else 0.25,
+		1.0 if game.block_roles("steal").any(func(r): return r in hand) else 0.2]
+	var theirs: Array = [maxf(0.15, _belief(game, me, foe, _duke)), maxf(0.1, _belief(game, me, foe, "assassin")),
+		maxf(0.15, _belief(game, me, foe, captain)) if steals else 0.0,
+		_block_chance(game, me, foe, "assassinate"), _block_chance(game, me, foe, "steal")]
+	# A card nobody can still hold is not even worth bluffing.
+	var cards: Array = [_duke, "assassin", captain, "contessa"]
+	for i in cards.size():
+		if _unseen(game, me, cards[i], foe) == 0:
+			theirs[i] = 0.0
+		if cards[i] not in hand and _unseen(game, me, cards[i]) == 0:
+			mine[i] = 0.0
+	var can_stop := false
+	for r in game.block_roles("steal"):
+		can_stop = can_stop or r in hand or _unseen(game, me, r) > 0
+	if not can_stop:
+		mine[4] = 0.0
+	_powers = [mine, theirs]
+
+
+## This bot's chance with a and x its coins and cards, b and y the foe's.
+static func _race(a: int, b: int, x: int, y: int, turn: int, depth: int) -> float:
+	if x <= 0:
+		return 0.0
+	if y <= 0:
+		return 1.0
+	if depth <= 0:
+		var mine: float = x + 0.7 * minf(a, _coup) / _coup
+		var theirs: float = y + 0.7 * minf(b, _coup) / _coup
+		return mine * mine / (mine * mine + theirs * theirs)
+	var key: int = a | (b << 6) | (x << 12) | (y << 14) | (turn << 16) | (depth << 17)
+	if _memo.has(key):
+		return _memo[key]
+	var c := a if turn == 0 else b
+	var o := b if turn == 0 else a
+	var p: Array = _powers[turn]
+	var q: Array = _powers[1 - turn]
+	# Card counts after the side to move lands a hit.
+	var hx := x - turn
+	var hy := y - 1 + turn
+	var out := 0.0
+	if c >= _coup:
+		out = _after(turn, c - _coup, o, hx, hy, depth)
+	else:
+		var income := _after(turn, c + 1, o, x, y, depth)
+		var aid: float = q[0] * _after(turn, c, o, x, y, depth) + (1.0 - q[0]) * _after(turn, c + 2, o, x, y, depth)
+		var gain: int = 3 if _duke == "duke" else (2 if _duke == "bureaucrat" else maxi(2, mini(c, 5)))
+		var lines: Array = [income, aid,
+			p[0] * _after(turn, c + gain, o, x, y, depth) + (1.0 - p[0]) * income]
+		if p[2] > 0.0 and o > 0:
+			var n := mini(2, o)
+			var took: float = q[4] * _after(turn, c, o, x, y, depth) \
+				+ (1.0 - q[4]) * _after(turn, c + n, o - n, x, y, depth)
+			lines.append(p[2] * took + (1.0 - p[2]) * income)
+		if c >= _kill:
+			var hit: float = q[3] * _after(turn, c - _kill, o, x, y, depth) \
+				+ (1.0 - q[3]) * _after(turn, c - _kill, o, hx, hy, depth)
+			lines.append(p[1] * hit + (1.0 - p[1]) * income)
+		out = lines.max() if turn == 0 else lines.min()
+	_memo[key] = out
+	return out
+
+
+## The position once the side to move ends on c coins and the other on o.
+static func _after(turn: int, c: int, o: int, x: int, y: int, depth: int) -> float:
+	c = mini(c, _cap)
+	return _race(c if turn == 0 else o, o if turn == 0 else c, x, y, 1 - turn, depth - 1)
+
+
+## Turns until this player can afford to hit someone.
+static func _strike_time(id: String, v: Vector2i) -> float:
+	var t: Vector2 = _tempo.get(id, Vector2(1.6, 7.0))
+	return maxf(0.0, t.y - v.y) / t.x
 
 
 static func step(game: CoupGame) -> void:
@@ -64,9 +187,15 @@ static func remember(s: Dictionary) -> void:
 		if p.is_ai:
 			continue
 		var profile: Dictionary = _profiles.get(p.id, {})
-		for key in ["lies", "truths", "called", "claim_count"]:
+		for key in ["lies", "truths", "called", "claim_count", "overclaims"]:
 			profile[key] = int(profile.get(key, 0)) + int(s.get(key, {}).get(p.id, 0))
 		profile["windows"] = int(profile.get("windows", 0)) + int(s.get("windows", 0))
+		for key in ["faced", "blocked", "picked"]:
+			var counts: Dictionary = s.get(key, {})
+			for k in counts:
+				if k.begins_with(p.id + "|"):
+					var slot: String = key + "|" + k.get_slice("|", 1)
+					profile[slot] = int(profile.get(slot, 0)) + int(counts[k])
 		_profiles[p.id] = profile
 
 
@@ -126,10 +255,16 @@ static func _stat(game: CoupGame, who: String, key: String) -> float:
 	return float(game.state.get(key, {}).get(who, 0)) + float(_profiles.get(who, {}).get(key, 0))
 
 
+## A count about one player and one action or card, over all games.
+static func _habit(game: CoupGame, who: String, key: String, what: String) -> float:
+	return float(game.state.get(key, {}).get(who + "|" + what, 0)) \
+		+ float(_profiles.get(who, {}).get(key + "|" + what, 0))
+
+
 ## How often a claim of theirs turns out to be a lie. Claims nobody has tested
 ## raise it, so repeating the same trick gets less safe each time.
 static func _bluff_rate(game: CoupGame, who: String) -> float:
-	var lies := _stat(game, who, "lies")
+	var lies := _stat(game, who, "lies") + 0.6 * _stat(game, who, "overclaims")
 	var truths := _stat(game, who, "truths")
 	var untested := maxf(0.0, _stat(game, who, "claim_count") - lies - truths)
 	return clampf((lies + 1.3) / (lies + truths + 3.8) + minf(0.18, untested * 0.018), 0.08, 0.85)
@@ -141,51 +276,80 @@ static func _call_rate(game: CoupGame, who: String) -> float:
 	return (_stat(game, who, "called") + 1.2) / (windows + 8.0)
 
 
-## Chance that a player holds a role, as far as this bot can tell.
+## Chance that a player holds a role, as far as this bot can tell: every hand
+## they could have, weighed against all they have claimed and passed up.
 static func _belief(game: CoupGame, me: String, who: String, role: String) -> float:
 	var known := _known(game, me, who)
 	if known == role:
 		return 1.0
-	var unseen := _unseen(game, me, role, who)
 	var live := _cards(game, who)
-	var free: int = live - (1 if known != "" else 0)
-	if unseen == 0 or free <= 0:
+	var roles: Array = game.state.roles
+	var left: Array = []
+	for r in roles:
+		left.append(_unseen(game, me, r, who))
+	var at := roles.find(role)
+	if live == 0 or at < 0 or left[at] == 0:
 		return 0.0
-	var pool: int = game.state.roles.size() * 3 - _hand(game, me).size()
-	for p in game.state.players:
-		pool -= p.hand.filter(func(c): return c.lost).size()
-	var none := 1.0
-	for i in free:
-		none *= maxf(0.0, float(pool - unseen - i)) / maxf(1.0, float(pool - i))
-	var prior := 1.0 - none
-	# 1v1: two of their cards were chosen, and never last round's exact pair.
-	if game.state.has("duel") and free == 3:
-		var last: Array = game.state.duel.last.get(who, [])
-		var picked := 0.4 if last.is_empty() else (0.33 if role in last else 0.44)
-		prior = 1.0 - (1.0 - picked) * 0.8
 	var claims := _claimed(game, who)
-	var passed_up: bool = game.state.get("denied", {}).get(who, {}).has(role)
-	if claims.has(role):
-		var chance := prior / maxf(0.01, prior + (1.0 - prior) * _bluff_rate(game, who))
-		# More different roles claimed than cards held: some of them are lies.
-		if claims.size() > live:
-			chance *= float(live) / float(claims.size())
-		if passed_up:
-			chance *= 0.55
-		return clampf(chance, 0.0, 0.97)
-	if passed_up:
-		prior *= 0.3  # let something through that this card would have stopped
-	var avoided: int = int(game.state.get("avoided", {}).get(who, {}).get(role, 0))
-	prior *= pow(0.65, mini(avoided, 3))  # took less than this card would give
-	# Cards they talk about leave less room for others.
-	prior *= maxf(0.45, 1.0 - 0.25 * claims.size())
-	return prior
+	var denied: Dictionary = game.state.get("denied", {}).get(who, {})
+	var avoided: Dictionary = game.state.get("avoided", {}).get(who, {})
+	var bluff := _bluff_rate(game, who)
+	var fresh_duel: bool = game.state.has("duel") and live == 3
+	var last: Array = game.state.duel.last.get(who, []) if fresh_duel else []
+	# Every possible hand, as sorted role indices.
+	var hands: Array = [[]]
+	for slot in live:
+		var more: Array = []
+		for h in hands:
+			for i in range(0 if h.is_empty() else h.back(), roles.size()):
+				if h.count(i) < left[i]:
+					more.append(h + [i])
+		hands = more
+	var total := 0.0
+	var held := 0.0
+	for h in hands:
+		if known != "" and roles.find(known) not in h:
+			continue
+		var weight := 1.0
+		var distinct: Array = []
+		for i in roles.size():
+			var n: int = h.count(i)
+			if n == 0:
+				continue
+			distinct.append(roles[i])
+			var fixed := 1 if roles[i] == known else 0
+			for k in n - fixed:
+				weight *= float(left[i] - fixed - k) / (k + 1)
+		# 1v1: two different picks, never last round's exact pair.
+		if fresh_duel and (distinct.size() < 2 or (distinct.size() == 2 and distinct.all(func(r): return r in last))):
+			continue
+		# Every claim this hand cannot back must have been a bluff.
+		for r in claims:
+			if r not in distinct:
+				weight *= pow(bluff, 1.0 + 0.3 * mini(int(claims[r]) - 1, 3))
+		for r in distinct:
+			if denied.has(r):
+				weight *= 0.55 if claims.has(r) else 0.3
+			if not claims.has(r):
+				weight *= pow(0.65, mini(int(avoided.get(r, 0)), 3))
+		total += weight
+		if role in distinct:
+			held += weight
+	if total <= 0.0:
+		return float(left[at]) / 6.0
+	return clampf(held / total, 0.0, 0.97)
 
 
 ## Chance that this player stops the action, with the card or without it.
 static func _block_chance(game: CoupGame, me: String, who: String, action: String) -> float:
 	var roles: Array = game.block_roles(action)
 	if roles.is_empty():
+		return 0.0
+	# Every blocking card is in sight: a block would be a lie this bot calls.
+	var possible := false
+	for r in roles:
+		possible = possible or _unseen(game, me, r, who) > 0
+	if not possible:
 		return 0.0
 	var none := 1.0
 	for role in roles:
@@ -202,7 +366,12 @@ static func _block_chance(game: CoupGame, me: String, who: String, action: Strin
 		real *= 0.4
 	else:
 		bluff *= 0.5
-	return clampf(real + (1.0 - real) * bluff, 0.0, 0.95)
+	var chance := real + (1.0 - real) * bluff
+	var faced := _habit(game, who, "faced", action)
+	if faced >= 2.0 and not (action == "assassinate" and _cards(game, who) == 1):
+		var seen := (_habit(game, who, "blocked", action) + 0.5) / (faced + 1.0)
+		chance = lerpf(chance, seen, minf(0.5, faced / 12.0))
+	return clampf(chance, 0.0, 0.95)
 
 
 ## Chance that some opponent calls this bot's claim.
@@ -309,16 +478,14 @@ static func _eval(game: CoupGame, pos: Dictionary, me: String, next_id: String) 
 	# With more opponents, saved coins matter less than cards.
 	var weight := 1.0 / float(sides.size() - 1)
 	var power := {}
+	var mover := _mover(game, pos, next_id)
 	for id in pos:
 		var v: Vector2i = pos[id]
 		if v.x == 0:
 			continue
 		var side: String = "me" if id == me or game.same_side(me, id) else ("them" if team else id)
-		var strength: float = CARD_POWER[mini(v.x, 3)] * (1.0 + 0.6 * weight * minf(v.y, th.coup) / th.coup)
-		if v.y >= th.assassinate:
-			strength += 0.15 * weight
-		if v.y >= th.coup:
-			strength += 0.25 * weight
+		var soon: float = 0.75 / (1.0 + _strike_time(id, v) + (0.0 if id == mover else 0.5))
+		var strength: float = CARD_POWER[mini(v.x, 3)] * (1.0 + weight * (soon + 0.15 * minf(v.y, th.coup) / th.coup))
 		power[side] = power.get(side, 0.0) + strength
 	var total := 0.0
 	for side in power:
@@ -328,7 +495,6 @@ static func _eval(game: CoupGame, pos: Dictionary, me: String, next_id: String) 
 		value += 0.006 * mini(pos[me].y, th.coup)
 
 	# Game-ending threats.
-	var mover := _mover(game, pos, next_id)
 	var mover_mine: bool = mover == me or game.same_side(me, mover)
 	var exposed: Array = pos.keys().filter(
 		func(id): return pos[id].x > 0 and id != mover and not game.same_side(id, mover))
@@ -340,6 +506,11 @@ static func _eval(game: CoupGame, pos: Dictionary, me: String, next_id: String) 
 		value *= 0.6  # one chance to stop it
 	if rivals.size() == 1 and pos[rivals[0]].x == 1 and pos.has(me) and pos[me].x > 0 and pos[me].y >= th.coup:
 		value += (1.0 - value) * 0.35
+	if not _powers.is_empty() and mine.size() == 1 and mine[0] == me and rivals.size() == 1:
+		var foe: String = rivals[0]
+		var ahead := _race(mini(pos[me].y, _cap), mini(pos[foe].y, _cap), pos[me].x, pos[foe].x,
+			0 if mover == me else 1, DEPTH)
+		value = lerpf(value, ahead, 0.55)
 	return clampf(value, 0.001, 0.999)
 
 
@@ -390,7 +561,7 @@ static func _strongest(game: CoupGame, players: Array) -> String:
 	var best := ""
 	var top := -1.0
 	for p in players:
-		var score: float = _cards(game, p.id) * 6.0 + p.coins + randf()
+		var score: float = _cards(game, p.id) * 6.0 + p.coins + _tempo.get(p.id, Vector2.ZERO).x * 2.0 + randf()
 		if score > top:
 			top = score
 			best = p.id
@@ -413,6 +584,12 @@ static func _value(game: CoupGame, me: String, role: String) -> float:
 				value += 1.0
 		elif foes.all(func(o): return o.coins < th.assassinate - 1):
 			value -= 0.5
+	if heads_up:
+		var foe: String = foes[0].id
+		if role == "contessa" and foes[0].coins >= th.assassinate - 1:
+			value += 3.0 * (_belief(game, me, foe, "assassin") - 0.35)
+		elif role == "assassin":
+			value -= 2.0 * (_belief(game, me, foe, "contessa") - 0.35)
 	if role in game.block_roles("steal") and foes.any(func(o): return _claimed(game, o.id).has(game.captain_role())):
 		value += 1.5
 	if role == "captain":
@@ -490,8 +667,14 @@ static func _choose_pair(game: CoupGame, me: String) -> Array:
 			if p.id != me:
 				foe = p.id
 	var last: Array = game.state.duel.last.get(foe, [])
-	var likely := func(role: String) -> float:
-		return 0.4 if last.is_empty() else (0.33 if role in last else 0.44)
+	var rounds := 0.0
+	for role in game.state.roles:
+		rounds += _habit(game, foe, "picked", role) / 2.0
+	var likely := {}
+	for role in game.state.roles:
+		var base: float = 0.4 if last.is_empty() else (0.33 if role in last else 0.44)
+		var often := _habit(game, foe, "picked", role) / maxf(1.0, rounds)
+		likely[role] = base + 0.5 * (often - 0.4) * minf(1.0, rounds / 4.0)
 	var pairs: Array = game.legal_pairs(me)
 	var scores: Array = []
 	var best := -100.0
@@ -500,11 +683,11 @@ static func _choose_pair(game: CoupGame, me: String) -> Array:
 		for role in pair:
 			score += VALUES.get(role, 3.0)
 			if role == "contessa":
-				score += 3.0 * (likely.call("assassin") - 0.3)
+				score += 3.0 * (likely.get("assassin") - 0.3)
 			if role in game.block_roles("steal"):
-				score += 3.0 * (likely.call(game.captain_role()) - 0.3)
+				score += 3.0 * (likely.get(game.captain_role()) - 0.3)
 			if role == "assassin":
-				score -= 3.0 * (likely.call("contessa") - 0.3)
+				score -= 3.0 * (likely.get("contessa") - 0.3)
 		# Money plus a way to spend it, or a way to take plus a shield.
 		if "assassin" in pair and game.duke_role() in pair:
 			score += 1.0
@@ -663,6 +846,7 @@ static func _respond(game: CoupGame, bot: Dictionary) -> void:
 			and game.challenge(me):
 		return
 
+	_read_tempo(game, me)
 	var pos := _position(game)
 	var nx := _next_id(game)
 	var hand := _hand(game, me)
@@ -692,7 +876,7 @@ static func _respond(game: CoupGame, bot: Dictionary) -> void:
 	if challengeable:
 		var truth := _belief(game, me, who, role)
 		if truth < 0.999:
-			truth = clampf(truth + randf_range(-0.07, 0.07), 0.0, 1.0)
+			truth = clampf(truth + randf_range(-0.04, 0.04), 0.0, 1.0)
 			var hurt := _lose(pos, me)
 			var caught := _lose(pos, who)
 			var if_true := 0.0
@@ -790,7 +974,7 @@ static func _tax_role(game: CoupGame, me: String) -> String:
 	var best: String = game.state.roles.pick_random()
 	var top := 0.0
 	for role in game.state.roles:
-		if role == "customsOfficer":
+		if role == "customsOfficer" or _revealed(game, role) >= 3:
 			continue
 		var score := 0.0
 		for o in game.foes(me):
@@ -843,6 +1027,9 @@ static func _turn_options(game: CoupGame, bot: Dictionary) -> Array:
 	var claims := _claimed(game, me)
 	var rich: bool = bot.coins >= th.coup
 	var options: Array = []
+	_read_tempo(game, me)
+	var leader := _strongest(game, foes)
+	var history: Array = _notes(game, me).get("history", [])
 	for action in game.actions_in_play():
 		if not game.can_start(action):
 			continue
@@ -874,6 +1061,13 @@ static func _turn_options(game: CoupGame, bot: Dictionary) -> Array:
 				for o in foes:
 					free *= 1.0 - _block_chance(game, me, o.id, action)
 				stopped = 1.0 - free
+			# Already blocked this: expect it again.
+			var stops := 0
+			for o in foes:
+				if t == "" or o.id == t:
+					stops += int(game.state.get("stops", {}).get("%s|%s|%s" % [me, action, o.id], 0))
+			if stops > 0 and stopped > 0.0:
+				stopped = maxf(stopped, minf(0.93, 0.55 + 0.2 * stops))
 			var perk := _perk(game, me, action, t)
 			var works := _eval(game, _effect(game, paid, action, me, t), me, nx) + perk
 			var held := _eval(game, paid, me, nx)
@@ -898,12 +1092,15 @@ static func _turn_options(game: CoupGame, bot: Dictionary) -> Array:
 				if not real:
 					# Nerve: a bot that only tells the truth is easy to read.
 					var fits: bool = claims.has(claim) or claims.size() < hand.size()
-					if fits and hand.size() > 1:
-						v += 0.035 * nerve
-					else:
-						v += 0.04 * nerve - 0.03
+					# Bluff less into players who call, and do not loop one lie.
+					v += 0.035 * nerve * clampf(1.0 - 1.6 * called, 0.0, 1.0)
+					if not fits or hand.size() == 1:
+						v -= 0.03
+					v -= 0.02 * history.slice(-3).count(action + "|" + t)
 			if action == "coup":
 				v = v + 0.03 if v < 0.95 else 1.0
+			if foes.size() > 1 and t == leader and action in ["steal", "invoice", "assassinate", "coup"]:
+				v += 0.025
 			options.append({"action": action, "target": t, "v": v})
 	return options
 
@@ -917,6 +1114,10 @@ static func _take_turn(game: CoupGame, bot: Dictionary) -> void:
 		var choice: Dictionary = options[i]
 		var tax := _tax_role(game, bot.id) if choice.action == "taxAssignment" else ""
 		if game.start_action(bot.id, choice.action, choice.target, tax):
+			if not game.bot_memory.has(bot.id):
+				game.bot_memory[bot.id] = {"seen": {}}
+			var notes: Dictionary = game.bot_memory[bot.id]
+			notes["history"] = notes.get("history", []) + [choice.action + "|" + choice.target]
 			return
 		options.remove_at(i)
 	if not game.start_action(bot.id, "income"):
