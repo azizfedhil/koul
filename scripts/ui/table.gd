@@ -4,6 +4,7 @@ extends Control
 const BOTS := ["سامي", "ياسين", "كريم", "مريم", "ليلى"]
 const StartMenu := preload("res://scripts/ui/start_menu.gd")
 const OnlineMenu := preload("res://scripts/ui/online_menu.gd")
+const LeaderboardView := preload("res://scripts/ui/leaderboard_view.gd")
 ## Which seats are used for 1 to 5 bots, so a small table stays balanced.
 const SEAT_PICK := [[2], [1, 3], [0, 2, 4], [0, 1, 3, 4], [0, 1, 2, 3, 4]]
 const Sfx := preload("res://scripts/ui/audio.gd")
@@ -537,6 +538,7 @@ func _show_lobby(player_name: String, message: String, invite_room := "") -> voi
 	menu.invite_room = invite_room
 	menu.invite.connect(func(): _show_modal(FriendsView.create(_online.code)))
 	menu.seconds = _turn_seconds
+	menu.leaderboard.connect(func(): _show_modal(LeaderboardView.create()))
 	menu.back.connect(_leave_online)
 	menu.settings.connect(_open_settings)
 	_menu = menu
@@ -1399,11 +1401,11 @@ func _reveal_challenge(challenge: Dictionary) -> void:
 	var good: bool = loser != _me if _me in [challenge.challenger, challenge.claimant] else not honest
 	if game.is_team():  # my side losing a card is bad news even when it is not mine
 		good = loser != _me and not game.same_side(_me, loser)
-	var headline := "طلع صادق!" if honest else "كان يبلوف!"
+	var headline := "طلع صادق!" if honest else "كان يبوّع!"
 	if challenge.challenger == _me:
-		headline = "غلطت!" if honest else "شدّيتو يبلوف!"
+		headline = "غلطت!" if honest else "شدّيتو يبوّع!"
 	elif challenge.claimant == _me:
-		headline = "طلعت صادق!" if honest else "شدّوك تبلوف!"
+		headline = "طلعت صادق!" if honest else "شدّوك تبوّع!"
 	var box := Control.new()
 	box.size = Vector2(960, 540)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1840,7 +1842,7 @@ func _bluff_tag(button: Button, honest: bool) -> void:
 		return
 	var tag := Rect2(button.size.x - 40, -9, 44, 18)
 	UIKit.panel(button, tag, GREEN if honest else Color("5b2a7a"), UIKit.INK)
-	UIKit.label(button, "عندك" if honest else "بلوف", tag, 15)
+	UIKit.label(button, "عندك" if honest else "تبويع", tag, 15)
 
 
 func _holds(role: String) -> bool:

@@ -28,6 +28,8 @@ var duel := false  # the room I am in is 1v1
 var want_team := false  # a room made from this screen is 1 vs All
 var team := false  # the room I am in is 1 vs All
 var seats: Array = []  # [{id, name, is_ai}]
+var turn_seconds := 0.0  # the room's turn time, set by the host
+var _kicked := {}  # player ids the host removed
 
 var _session := _token(10)  # this run of the app
 var _epoch := ""  # the host's run, so clients accept a restarted host
@@ -296,6 +298,38 @@ func back_to_lobby() -> void:
 	entered_lobby.emit()
 
 
+# ── Host lobby options ────────────────────────────────────────
+
+func mode() -> String:
+	return "1v1" if duel else "1vall" if team else "coup"
+
+
+func set_mode(next: String) -> void:
+	if not is_host or phase != "lobby" or (next == "1v1" and seats.size() > 2):
+		return
+	duel = next == "1v1"
+	team = next == "1vall"
+	_touch()
+	changed.emit()
+
+
+func set_turn_seconds(value: float) -> void:
+	turn_seconds = value
+	_touch()
+	changed.emit()
+
+
+func kick(id: String) -> void:
+	if not is_host or phase != "lobby" or id == my_id:
+		return
+	_kicked[id] = true
+	if _sessions.has(id):
+		link.send("reject", {"session": _sessions[id], "reason": "مولى الروم خرّجك."})
+	seats = seats.filter(func(s): return s.id != id)
+	_touch()
+	changed.emit()
+
+
 # ── Every frame ───────────────────────────────────────────────
 
 func _process(delta: float) -> void:
@@ -386,6 +420,7 @@ func _broadcast() -> void:
 	_seq += 1
 	link.send("sync", {"epoch": _epoch, "seq": _seq, "phase": phase, "seats": seats,
 		"game_no": _game_no, "acks": _acks, "events": _events,
+		"mode": mode(), "extended": extended_cards, "seconds": turn_seconds,
 		"game": game.state if phase == "game" else {}})
 
 
@@ -397,7 +432,8 @@ func _persist() -> void:
 	if phase == "game":
 		saved = {"seq": _seq, "game_no": _game_no, "acks": _acks, "event_no": _event_no, "game": game.state}
 	var reply: Dictionary = await link.rooms(HTTPClient.METHOD_PATCH, "?code=eq." + code,
-		{"state": "coup" if phase == "game" else "lobby", "players": seats, "word_obj": saved})
+		{"state": "coup" if phase == "game" else "lobby", "players": seats, "word_obj": saved,
+			"config": {"gameMode": mode(), "lang": "tn", "client": "godot"}})
 	if code == "":
 		return
 	if not reply.ok:
@@ -468,6 +504,9 @@ func _welcome(data: Dictionary) -> void:
 		return
 	if id == my_id:
 		link.send("reject", {"session": session, "reason": "نفس اللاعب محلول في بلاصة أخرى."})
+		return
+	if _kicked.has(id):
+		link.send("reject", {"session": session, "reason": "مولى الروم خرّجك."})
 		return
 	if _seat(id).is_empty():
 		var same := seats.filter(func(s): return s.name.to_lower() == player_name.to_lower())
@@ -634,6 +673,11 @@ func _apply_sync(data: Dictionary) -> void:
 		return
 	_seated = true
 	seats = data.seats
+	if data.has("mode"):
+		duel = data.mode == "1v1"
+		team = data.mode == "1vall"
+		extended_cards = data.extended
+		turn_seconds = data.seconds
 	var acked: bool = waiting() and data.acks.get(_session, 0) >= _outbox.n
 	if acked:
 		_outbox = {}
@@ -646,7 +690,8 @@ func _apply_sync(data: Dictionary) -> void:
 	for key in ["pending_estate", "pending_reactive_tax"]:
 		still.get(key, {}).erase("time_left")
 	still.get("duel", {}).erase("time_left")
-	var shape := JSON.stringify([data.phase, data.seats, still])
+	var shape := JSON.stringify([data.phase, data.seats, still, data.get("mode"),
+		data.get("extended"), data.get("seconds")])
 	var moved := shape != _shape
 	_shape = shape
 

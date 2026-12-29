@@ -4,6 +4,7 @@ extends Control
 signal back
 signal settings
 signal invite
+signal leaderboard
 
 const TeamView := preload("res://scripts/ui/team_view.gd")
 const GOLD := Color("ffc94a")
@@ -44,9 +45,11 @@ func _draw_menu() -> void:
 	panel.add_theme_stylebox_override("panel", _style(PANEL, tint))
 	add_child(panel)
 	_button("الإعدادات", Rect2(820, 12, 128, 38), UIKit.SLATE, settings.emit)
+	UIKit.button(self, "Leaderboard", Rect2(820, 58, 128, 38), UIKit.AMBER, leaderboard.emit, 18)
 	if session.code == "":
 		_draw_entry()
 	else:
+		_draw_options()
 		_draw_lobby()
 
 
@@ -101,6 +104,8 @@ func _draw_lobby() -> void:
 	for s in session.seats:
 		var note := "" if session.is_online(s.id) else "  (مقطوع)"
 		UIKit.rtl(UIKit.heading(_label(UIKit.ltr(s.name) + note, y, 32, GOLD if s.id == session.my_id else CREAM)))
+		if session.is_host and s.id != session.my_id:
+			_button("✕", Rect2(250, y + 2, 44, 30), EDGE, session.kick.bind(s.id))
 		y += 34
 	if session.seats.is_empty():
 		_label("نحاولو ندخلو...", y, 32, CREAM)
@@ -126,6 +131,24 @@ func _draw_lobby() -> void:
 	else:
 		_label("⏳ نستناو مولى الروم...", 360, 40, CREAM)
 		_button("اخرج", Rect2(380, 420, 200, 56), EDGE, back.emit)
+
+
+## Left column: the mode and turn time. The host taps to change, guests read.
+func _draw_options() -> void:
+	if session.turn_seconds == 0.0:
+		session.turn_seconds = seconds
+	seconds = session.turn_seconds
+	var y := 100.0
+	for entry in [["coup", "الكل ضد الكل", UIKit.MINT], ["1v1", "\u200E1v1\u200E", UIKit.CHECHIA],
+			["1vall", TeamView.NAME, TeamView.PLUM]]:
+		var picked: bool = session.mode() == entry[0]
+		var button := _button(entry[1], Rect2(30, y, 180, 50), entry[2] if picked else UIKit.SLATE,
+			session.set_mode.bind(entry[0]))
+		button.disabled = not session.is_host or (entry[0] == "1v1" and session.seats.size() > 2)
+		y += 58
+	var next := 30.0 if seconds >= 90.0 else seconds + 30.0
+	_button("الدور: %d ثانية" % int(seconds), Rect2(30, y + 16, 180, 44), EDGE,
+		session.set_turn_seconds.bind(next)).disabled = not session.is_host
 
 
 ## Host only: each place in the deck gets a random card of its family.
