@@ -16,7 +16,6 @@ const BLUE := Color("2f7fd1")
 
 var session: OnlineSession
 var player_name := ""
-var seconds := 60.0
 var message := ""
 var invite_room := ""  # set when I accepted an invite
 var joining := false  # ask for a code, rather than make a room
@@ -125,7 +124,7 @@ func _draw_lobby() -> void:
 				_bots += step
 				_draw_menu())
 		_cards_switch()
-		var start := _button("انافا", Rect2(280, 406, 270, 64), GREEN, func(): session.start_game(_bots, seconds))
+		var start := _button("انافا", Rect2(280, 406, 270, 64), GREEN, func(): session.start_game(_bots))
 		start.disabled = humans + _bots < 2 or not session.may_run()
 		_button("سكّر الروم", Rect2(564, 406, 130, 64), EDGE, back.emit)
 	else:
@@ -133,11 +132,8 @@ func _draw_lobby() -> void:
 		_button("اخرج", Rect2(380, 420, 200, 56), EDGE, back.emit)
 
 
-## Left column: the mode and turn time. The host taps to change, guests read.
+## Left column: the mode and extended points. The host taps to change, guests read.
 func _draw_options() -> void:
-	if session.turn_seconds == 0.0:
-		session.turn_seconds = seconds
-	seconds = session.turn_seconds
 	var y := 100.0
 	for entry in [["coup", "الكل ضد الكل", UIKit.MINT], ["1v1", "\u200E1v1\u200E", UIKit.CHECHIA],
 			["1vall", TeamView.NAME, TeamView.PLUM]]:
@@ -146,9 +142,9 @@ func _draw_options() -> void:
 			session.set_mode.bind(entry[0]))
 		button.disabled = not session.is_host or (entry[0] == "1v1" and session.seats.size() > 2)
 		y += 58
-	var next := 30.0 if seconds >= 90.0 else seconds + 30.0
-	_button("الدور: %d ثانية" % int(seconds), Rect2(30, y + 16, 180, 44), EDGE,
-		session.set_turn_seconds.bind(next)).disabled = not session.is_host
+	var on := session.extended_points
+	_button("طرح مطوّل: %s" % ("إيه ✓" if on else "لا"), Rect2(30, y + 16, 180, 44), GREEN if on else EDGE,
+		session.set_extended_points.bind(not on)).disabled = not session.is_host
 
 
 ## Host only: each place in the deck gets a random card of its family.
@@ -169,7 +165,7 @@ func _draw_duel_lobby() -> void:
 	var humans := session.seats.filter(func(s): return session.is_online(s.id)).size()
 	if humans < 2:
 		_label("نستناو الخصم...", 350, 44, CREAM)
-	var start := _button("انافا", Rect2(280, 406, 270, 64), GREEN, func(): session.start_game(0, seconds))
+	var start := _button("انافا", Rect2(280, 406, 270, 64), GREEN, func(): session.start_game(0))
 	start.disabled = humans != 2 or not session.may_run()
 	_button("سكّر الروم", Rect2(564, 406, 130, 64), EDGE, back.emit)
 	_cards_switch()
@@ -194,7 +190,7 @@ func _draw_team_lobby() -> void:
 	if enough:
 		note = "مع بوتات الـELO ما يتحسبش" if _bots > 0 or humans < 2 else "طرح بالـELO"
 	UIKit.rtl(_label("%s: %s" % [TeamView.NAME, note], 449, 24, GOLD))
-	var start := _button("انافا", Rect2(280, 390, 270, 58), GREEN, func(): session.start_game(_bots, seconds))
+	var start := _button("انافا", Rect2(280, 390, 270, 58), GREEN, func(): session.start_game(_bots))
 	start.disabled = not enough or not session.may_run()
 	_button("سكّر الروم", Rect2(564, 390, 130, 58), EDGE, back.emit)
 	_cards_switch()

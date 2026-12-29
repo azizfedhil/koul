@@ -23,12 +23,12 @@ var my_name := ""
 var is_host := false
 var phase := "lobby"  # or "game"
 var extended_cards := false  # host's choice for the next game
+var extended_points := false  # host's choice for the next game
 var want_duel := false  # a room made from this screen is 1v1
 var duel := false  # the room I am in is 1v1
 var want_team := false  # a room made from this screen is 1 vs All
 var team := false  # the room I am in is 1 vs All
 var seats: Array = []  # [{id, name, is_ai}]
-var turn_seconds := 0.0  # the room's turn time, set by the host
 var _kicked := {}  # player ids the host removed
 
 var _session := _token(10)  # this run of the app
@@ -62,6 +62,7 @@ var _shape := ""
 # Ratings.
 var _joined := ""  # match this account has entered
 var _reported := ""
+var _boosted := ""  # extended points match the server has been told about
 var _rank_busy := false
 var _rank_wait := 0.0
 var _scored := ""  # match whose results are in _deltas
@@ -187,6 +188,7 @@ func _restore(row: Dictionary, players: Array) -> void:
 	var saved: Variant = row.get("word_obj")
 	if row.get("state") == "coup" and saved is Dictionary and saved.has("game"):
 		game.state = saved.game
+		extended_points = game.state.get("extended", false)
 		_game_no = saved.game_no
 		_seq = saved.seq
 		_acks = saved.acks
@@ -257,7 +259,7 @@ func send(move: Array) -> void:
 		changed.emit()
 
 
-func start_game(bots: int, seconds: float) -> void:
+func start_game(bots: int) -> void:
 	if not may_run():
 		return
 	var table := seats.filter(func(s): return not s.is_ai and is_online(s.id))
@@ -271,11 +273,11 @@ func start_game(bots: int, seconds: float) -> void:
 	_away.clear()
 	var roles: Array = [] if extended_cards else CoupData.CLASSIC_ROLES
 	if duel:
-		game.start_duel(seats, seconds, roles)
+		game.start_duel(seats, extended_points, roles)
 	elif team:
-		game.start_team(seats, seconds, roles)
+		game.start_team(seats, extended_points, roles)
 	else:
-		game.start(seats, false, seconds, roles)
+		game.start(seats, extended_points, roles)
 	# Only games between real people are rated. 1 vs All gives fixed points per
 	# teammate, so there a single bot at the table leaves the whole game unrated.
 	var humans := table.filter(func(s): return not s.is_ai).size()
@@ -313,8 +315,10 @@ func set_mode(next: String) -> void:
 	changed.emit()
 
 
-func set_turn_seconds(value: float) -> void:
-	turn_seconds = value
+func set_extended_points(value: bool) -> void:
+	if not is_host or phase != "lobby":
+		return
+	extended_points = value
 	_touch()
 	changed.emit()
 
@@ -364,6 +368,8 @@ func _rank(delta: float) -> void:
 	if _joined != match_id:
 		function = "koul_join"
 		args.merge({"p_seat": my_id, "p_host": is_host, "p_name": my_name})
+	elif is_host and game.state.extended and _boosted != match_id:
+		function = "koul_extend"  # must land before the result does
 	elif is_host and game.state.winner_id != "" and _reported != match_id:
 		if game.state.has("team"):  # sides win, so there is no finishing order
 			function = "koul_finish_1vall"
@@ -389,6 +395,8 @@ func _rank(delta: float) -> void:
 		_rank_wait = 10.0
 	elif function == "koul_join":
 		_joined = match_id
+	elif function == "koul_extend":
+		_boosted = match_id
 	elif function.begins_with("koul_finish"):
 		_reported = match_id
 	elif reply.data is Dictionary and reply.data.done:
@@ -420,7 +428,7 @@ func _broadcast() -> void:
 	_seq += 1
 	link.send("sync", {"epoch": _epoch, "seq": _seq, "phase": phase, "seats": seats,
 		"game_no": _game_no, "acks": _acks, "events": _events,
-		"mode": mode(), "extended": extended_cards, "seconds": turn_seconds,
+		"mode": mode(), "extended": extended_cards, "points": extended_points,
 		"game": game.state if phase == "game" else {}})
 
 
@@ -519,10 +527,8 @@ func _welcome(data: Dictionary) -> void:
 			reason = "الاسم مستعمل."
 		elif phase != "lobby":
 			reason = "اللعبة ديجا بدات"
-		elif duel and not data.get("duel", false):
-			reason = "لازمك تحدّث اللعبة باش تلعب 1v1."
-		elif team and not data.get("team", false):
-			reason = "لازمك تحدّث اللعبة باش تلعب 1 ضد الكل."
+		elif not data.get("points", false):
+			reason = "لازمك تحدّث اللعبة باش تدخل."
 		elif seats.size() >= (2 if duel else MAX_PLAYERS):
 			reason = "الروم معبّية."
 		if reason:
@@ -596,8 +602,8 @@ func _on_joined() -> void:
 
 func _hello() -> void:
 	_clock = 0.0
-	# "duel" and "team" tell the host which modes this version of the game knows.
-	link.send("hello", {"id": my_id, "name": my_name, "session": _session, "duel": true, "team": true})
+	# These flags tell the host what this version of the game knows.
+	link.send("hello", {"id": my_id, "name": my_name, "session": _session, "duel": true, "team": true, "points": true})
 
 
 func _on_message(event: String, data: Dictionary) -> void:
@@ -677,7 +683,7 @@ func _apply_sync(data: Dictionary) -> void:
 		duel = data.mode == "1v1"
 		team = data.mode == "1vall"
 		extended_cards = data.extended
-		turn_seconds = data.seconds
+		extended_points = data.get("points", false)
 	var acked: bool = waiting() and data.acks.get(_session, 0) >= _outbox.n
 	if acked:
 		_outbox = {}
@@ -691,7 +697,7 @@ func _apply_sync(data: Dictionary) -> void:
 		still.get(key, {}).erase("time_left")
 	still.get("duel", {}).erase("time_left")
 	var shape := JSON.stringify([data.phase, data.seats, still, data.get("mode"),
-		data.get("extended"), data.get("seconds")])
+		data.get("extended"), data.get("points")])
 	var moved := shape != _shape
 	_shape = shape
 

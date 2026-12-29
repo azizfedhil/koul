@@ -28,7 +28,7 @@ var bot_memory: Dictionary = {}
 
 
 ## players: [{"id": "p1", "name": "...", "is_ai": false}, ...]
-func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
+func start(players: Array, extended_points := false, forced_roles: Array = []) -> bool:
 	if players.size() < 2 or players.size() > 6:
 		return false
 	var roles := _pick_roles(forced_roles)
@@ -43,8 +43,8 @@ func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECO
 	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
-		"extended": extended, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
-		"turn_index": randi() % list.size(), "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
+		"extended": extended_points, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
+		"turn_index": randi() % list.size(), "turn_seconds": CoupData.TURN_SECONDS, "turn_time_left": CoupData.TURN_SECONDS,
 		"bank": 50 - list.size() * 2, "log": "", "winner_id": "", "out_order": [], "tax_assignments": [],
 		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
 		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
@@ -67,7 +67,7 @@ func _pick_roles(forced_roles: Array) -> Array:
 # Phases: "pick" (both choose a pair), "play" (an ordinary round), "order"
 # (the loser chooses who starts) and "done" (winner_id is the match winner).
 
-func start_duel(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
+func start_duel(players: Array, extended_points := false, forced_roles: Array = []) -> bool:
 	if players.size() != 2:
 		return false
 	var list: Array = []
@@ -79,8 +79,8 @@ func start_duel(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_ro
 	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
-		"extended": false, "mixed": forced_roles.is_empty(), "roles": _pick_roles(forced_roles), "deck": [], "players": list,
-		"turn_index": first, "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
+		"extended": extended_points, "mixed": forced_roles.is_empty(), "roles": _pick_roles(forced_roles), "deck": [], "players": list,
+		"turn_index": first, "turn_seconds": CoupData.TURN_SECONDS, "turn_time_left": CoupData.TURN_SECONDS,
 		"bank": 50, "log": "", "winner_id": "", "out_order": [], "tax_assignments": [],
 		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
 		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
@@ -206,7 +206,7 @@ func _auto_duel(id: String) -> bool:
 # and drawn again. Teammates only ever act against the solo, so no card or coin
 # can pass between them and none can look at another's card.
 
-func start_team(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
+func start_team(players: Array, extended_points := false, forced_roles: Array = []) -> bool:
 	if players.size() < TEAM_MIN or players.size() > TEAM_MAX:
 		return false
 	var roles := _pick_roles(forced_roles)
@@ -228,8 +228,8 @@ func start_team(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_ro
 	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
-		"extended": false, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
-		"turn_index": solo, "turn_seconds": turn_seconds, "turn_time_left": turn_seconds,
+		"extended": extended_points, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
+		"turn_index": solo, "turn_seconds": CoupData.TURN_SECONDS, "turn_time_left": CoupData.TURN_SECONDS,
 		"bank": 50 - coins, "log": "", "winner_id": "", "out_order": [], "tax_assignments": [],
 		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
 		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
@@ -295,9 +295,7 @@ func current_player() -> Dictionary:
 
 
 func thresholds() -> Dictionary:
-	if state.extended:
-		return {"coup": 14, "assassinate": 6, "must_coup": 20}
-	return {"coup": 7, "assassinate": 3, "must_coup": 10}
+	return CoupData.prices(state.extended)
 
 
 ## True while something is waiting for a player's answer.

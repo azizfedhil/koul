@@ -3,12 +3,12 @@ extends Control
 ## the cards, then play it against bots or online. Joining by code sits apart,
 ## because the room decides the mode.
 
-signal chosen(mode: String, player_name: String, bots: int, seconds: float, extended: bool)
-signal online(mode: String, player_name: String, seconds: float, extended: bool)
-signal join(player_name: String, seconds: float, extended: bool)
+signal chosen(mode: String, player_name: String, bots: int, extended: bool, extended_points: bool)
+signal online(mode: String, player_name: String, extended: bool, extended_points: bool)
+signal join(player_name: String, extended: bool, extended_points: bool)
 signal settings
-signal how_to(mode: String, extended: bool)
-signal cards(extended: bool)
+signal how_to(mode: String, extended: bool, extended_points: bool)
+signal cards(extended: bool, extended_points: bool)
 signal account(player_name: String)
 
 const SAVE := "user://menu.cfg"
@@ -19,7 +19,6 @@ const CARD := Vector2(208, 326)
 const CARD_Y := 18.0
 const LIFT := 10.0  # how far the chosen card rises
 const DOCK_Y := 352.0
-const TIMES := [30, 60, 90]
 ## Right to left, the way the screen is read. "counts" are the bot numbers on
 ## offer, saved under "key"; 1v1 always has exactly one opponent.
 const MODES := {
@@ -40,7 +39,7 @@ const ART := {
 		["captain", Rect2(126, 130, 76, 76), true], ["contessa", Rect2(68, 136, 72, 70), false]],
 }
 
-var _settings := {"name": "", "mode": "classic", "bots": 5, "team_bots": 3, "seconds": 60, "extended": false}
+var _settings := {"name": "", "mode": "classic", "bots": 5, "team_bots": 3, "extended": false, "extended_points": false}
 var _picked := ""
 var _cards := {}  # mode -> {face, shade, arch, art}
 var _backdrop: ShaderMaterial
@@ -103,17 +102,17 @@ func _build_side() -> void:
 
 	UIKit.button(self, "عندك كود روم؟ ادخل", Rect2(688, 310, 256, 46), UIKit.SIDI_BLUE, func():
 		var who: String = _settings.name.strip_edges()
-		_leave(func(): join.emit(who, float(_settings.seconds), _settings.extended)), 24)
+		_leave(func(): join.emit(who, _settings.extended, _settings.extended_points)), 24)
 
 	var gallery := UIKit.button(self, "", Rect2(688, 364, 256, 82), UIKit.WALNUT,
-		func(): cards.emit(_settings.extended))
+		func(): cards.emit(_settings.extended, _settings.extended_points))
 	_fan.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	gallery.add_child(_fan)
 	UIKit.heading(UIKit.label(gallery, "الكوارط", Rect2(170, 0, 80, 76), 28, UIKit.BRASS))
 	_draw_fan()
 
 	UIKit.button(self, "كيفاش تلعب؟", Rect2(688, 454, 256, 34), UIKit.AMBER,
-		func(): how_to.emit(_picked, _settings.extended), 22)
+		func(): how_to.emit(_picked, _settings.extended, _settings.extended_points), 22)
 	UIKit.button(self, "حسابي", Rect2(688, 494, 124, 34), UIKit.SLATE,
 		func(): account.emit(_settings.name), 20)
 	UIKit.button(self, "الإعدادات", Rect2(820, 494, 124, 34), UIKit.SLATE, settings.emit, 20)
@@ -178,7 +177,7 @@ func _build_card(mode: String, delay: float) -> void:
 	shade.add_theme_stylebox_override("panel", dim)
 	face.add_child(shade)
 	UIKit.button(face, "؟", Rect2(8, 8, 34, 34), UIKit.SLATE,
-		func(): how_to.emit(mode, _settings.extended), 22)
+		func(): how_to.emit(mode, _settings.extended, _settings.extended_points), 22)
 
 	_cards[mode] = {"face": face, "shade": shade, "arch": arch.material, "art": art}
 	UIKit.enter(holder, delay, Vector2(0, 40))
@@ -226,7 +225,7 @@ func _frame(face: Button, color: Color, on: bool) -> void:
 	face.add_theme_stylebox_override("hover", hover)
 
 
-## The set-up for the chosen mode: opponents, turn time, extra cards, and play.
+## The set-up for the chosen mode: opponents, extended points, extra cards, and play.
 func _fill_dock() -> void:
 	for child in _dock.get_children():
 		child.hide()
@@ -242,14 +241,14 @@ func _fill_dock() -> void:
 		UIKit.label(_dock, "لاعب واحد", Rect2(436, 34, 200, 42), 24)
 	else:
 		_stepper(info.key, counts)
-	_time_choice()
+	_points_switch()
 	_card_switch()
 
 	# online is the main way to play, so it gets the big button and the shine
 	var play := UIKit.button(_dock, "العب اونلاين", Rect2(224, 88, 412, 70), UIKit.SIDI_BLUE, func():
 		var mode := _picked
 		var who: String = _settings.name.strip_edges()
-		_leave(func(): online.emit(mode, who, float(_settings.seconds), _settings.extended)), 40)
+		_leave(func(): online.emit(mode, who, _settings.extended, _settings.extended_points)), 40)
 	play.material = Fx.material("glint")
 	UIKit.button(_dock, "ضد بوت" if counts.is_empty() else "ضد البوتات",
 		Rect2(12, 88, 200, 70), color, _play_bots, 32)
@@ -267,17 +266,19 @@ func _stepper(key: String, values: Array) -> void:
 	UIKit.button(_dock, "+", Rect2(588, 34, 48, 42), UIKit.EDGE, move.bind(1), 28)
 
 
-func _time_choice() -> void:
-	UIKit.label(_dock, "وقت الدور (ثانية)", Rect2(224, 5, 200, 26), 22)
-	var buttons: Array = []
-	var mark := func():
-		for i in buttons.size():
-			UIKit.paint(buttons[i], UIKit.AMBER if _settings.seconds == TIMES[i] else UIKit.SLATE)
-	for i in TIMES.size():
-		buttons.append(UIKit.button(_dock, str(TIMES[i]), Rect2(224 + 68 * i, 34, 64, 42), UIKit.SLATE, func():
-			_settings.seconds = TIMES[i]
-			mark.call(), 26))
-	mark.call()
+## Extended points: dearer coup and assassination, and ELO counts 1.33 times.
+func _points_switch() -> void:
+	UIKit.label(_dock, "طرح مطوّل", Rect2(224, 5, 200, 26), 22)
+	var button := UIKit.button(_dock, "", Rect2(224, 34, 200, 42), UIKit.SLATE, Callable(), 24)
+	var draw_state := func():
+		var on: bool = _settings.extended_points
+		button.text = "إيه ✓" if on else "لا"
+		UIKit.paint(button, UIKit.MINT if on else UIKit.SLATE)
+	draw_state.call()
+	button.pressed.connect(func():
+		_settings.extended_points = not _settings.extended_points
+		Haptics.play("select")
+		draw_state.call())
 
 
 ## Extra cards on: each place in the deck gets one of its family, picked per game.
@@ -301,7 +302,7 @@ func _play_bots() -> void:
 	var key: String = MODES[mode].key
 	var bots: int = 1 if key == "" else _settings[key]
 	var who: String = _settings.name.strip_edges()
-	_leave(func(): chosen.emit(mode, who if who else "إنت", bots, float(_settings.seconds), _settings.extended))
+	_leave(func(): chosen.emit(mode, who if who else "إنت", bots, _settings.extended, _settings.extended_points))
 
 
 func _save() -> void:

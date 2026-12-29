@@ -100,13 +100,19 @@ func _font_choice(y: float, on_change: Callable) -> void:
 		on_change.call("kawkab"))
 
 
-static func update_offer(url: String) -> Modal:
-	var modal := Modal.new("تحديث جديد", Rect2(260, 150, 440, 230))
-	UIKit.rtl(UIKit.label(modal.panel, "فمّا نسخة جديدة من اللعبة.", Rect2(20, 70, 400, 44), 26))
-	UIKit.button(modal.panel, "نزّلها", Rect2(110, 140, 220, 60), UIKit.MINT, func():
-		OS.shell_open(url)
-		modal.close(), 30)
-	return modal
+## Covers everything and cannot be closed: this build is too old to play.
+static func update_lock(url: String) -> Control:
+	var lock := Control.new()
+	lock.size = UIKit.CANVAS
+	var shade := ColorRect.new()
+	shade.color = Color(0, 0, 0, 0.95)
+	UIKit.full_screen(shade)
+	lock.add_child(shade)
+	var box := UIKit.panel(lock, Rect2(250, 145, 460, 250), UIKit.WALNUT, UIKit.BRASS)
+	UIKit.heading(UIKit.label(box, "تحديث لازم", Rect2(0, 12, 460, 46), 36, UIKit.BRASS))
+	UIKit.rtl(UIKit.label(box, "فمّا نسخة جديدة. لازمك تحدّث اللعبة باش تكمّل تلعب.", Rect2(20, 68, 420, 76), 26))
+	UIKit.button(lock, "نزّلها", Rect2(370, 308, 220, 60), UIKit.MINT, func(): OS.shell_open(url), 30)
+	return lock
 
 
 static func history(entries: Array) -> Modal:
@@ -123,7 +129,8 @@ static func history(entries: Array) -> Modal:
 
 
 ## extra: rules of a game mode, listed first.
-static func how_to(roles: Array = CoupData.CLASSIC_ROLES, extra: Array = []) -> Modal:
+static func how_to(roles: Array = CoupData.CLASSIC_ROLES, extra: Array = [], extended_points := false) -> Modal:
+	var prices := CoupData.prices(extended_points)
 	var modal := Modal.new("كيفاش تلعب", Rect2(160, 30, 640, 480))
 	var list := modal._scroll(Rect2(20, 60, 600, 406))
 	for rule: String in extra:
@@ -131,21 +138,23 @@ static func how_to(roles: Array = CoupData.CLASSIC_ROLES, extra: Array = []) -> 
 	for rule in ["تبقى آخر واحد عندو كوارط: هكاكا تربح.",
 			"في دورك اختار حركة. تنجم تبوّع وتقول عندك كارتة ما عندكش.",
 			"كان واحد قالك «تكذب!» وعندك الكارتة، هو يخسر كارتة. كان ما عندكش، إنت تخسر.",
-			"كي يوصلو عندك 10 فلوس، لازمك تعمل Coup.",
+			"كي يوصلو عندك {must_coup} فلوس، لازمك تعمل Coup.",
 			"شدّ على أي حركة باش تعرف شنوة تعمل."]:
-		_line(list, rule, 22, UIKit.PARCHMENT)
+		_line(list, rule.format(prices), 22, UIKit.PARCHMENT)
+	if extended_points:
+		UIKit.rtl(_line(list, "طرح مطوّل: Coup بـ{coup}، الاغتيال بـ{assassinate}، والـELO مضروب في 1.33.".format(prices), 22, UIKit.BRASS))
 	var shown: Array = []
 	for slot: Array in CoupData.ROLE_SLOTS:
 		shown.append_array(slot.filter(func(r): return r in roles))
 	for role in shown:
 		var data: Dictionary = CoupData.CARDS[role]
 		UIKit.heading(_line(list, data.name, 30, UIKit.BRASS))
-		_line(list, "%s\n%s" % [data.attack, data.defense], 20, UIKit.PARCHMENT)
+		_line(list, ("%s\n%s" % [data.attack, data.defense]).format(prices), 20, UIKit.PARCHMENT)
 	return modal
 
 
 ## Every card in the deck, each family in its own colour. Tapping one explains it.
-static func gallery(extended: bool) -> Modal:
+static func gallery(extended: bool, extended_points := false) -> Modal:
 	var modal := Modal.new("الكوارط", Rect2(60, 18, 840, 504))
 	var list := modal._scroll(Rect2(20, 376, 800, 118))
 	var colors := [UIKit.AMBER, UIKit.SLATE, UIKit.SIDI_BLUE, UIKit.CHECHIA, UIKit.MINT]  # by place in the deck
@@ -169,7 +178,7 @@ static func gallery(extended: bool) -> Modal:
 			line.queue_free()
 		var role: String = cards[picked][0]
 		UIKit.heading(_line(list, CoupData.CARDS[role].name, 28, UIKit.BRASS))
-		_describe(list, role)
+		_describe(list, role, extended_points)
 
 	var per_row := 6 if extended else cards.size()
 	var left := (840.0 - (per_row * 136 - 8)) / 2.0
@@ -198,7 +207,7 @@ static func gallery(extended: bool) -> Modal:
 
 
 ## The five cards of the game in progress. Tapping one explains it.
-static func pool(roles: Array) -> Modal:
+static func pool(roles: Array, extended_points := false) -> Modal:
 	var modal := Modal.new("كوارط الطرح", Rect2(80, 40, 800, 460))
 	var list := modal._scroll(Rect2(30, 210, 740, 236))
 	UIKit.rtl(_line(list, "انزل على كارتة باش تعرف شنوة تعمل", 22, UIKit.PARCHMENT))
@@ -219,17 +228,17 @@ static func pool(roles: Array) -> Modal:
 				line.hide()
 				line.queue_free()
 			UIKit.heading(_line(list, CoupData.CARDS[role].name, 28, UIKit.BRASS))
-			_describe(list, role))
+			_describe(list, role, extended_points))
 	return modal
 
 
-static func _describe(list: VBoxContainer, role: String) -> void:
+static func _describe(list: VBoxContainer, role: String, extended_points: bool) -> void:
 	for slot: Array in CoupData.ROLE_SLOTS:
 		if role in slot and role != slot[0]:
 			UIKit.rtl(_line(list, "تجي في بلاصة %s" % CoupData.CARDS[slot[0]].name, 20, UIKit.BRASS))
 	var data: Dictionary = CoupData.CARDS[role]
 	for text: String in [data.attack, data.defense]:
-		UIKit.rtl(_line(list, text, 22, UIKit.PARCHMENT))
+		UIKit.rtl(_line(list, text.format(CoupData.prices(extended_points)), 22, UIKit.PARCHMENT))
 
 
 static func confirm(title: String, yes: String, on_yes: Callable) -> Modal:

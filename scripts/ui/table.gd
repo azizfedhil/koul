@@ -35,7 +35,7 @@ const COLORS := {"tax": ORANGE, "assassinate": RED, "coup": RED, "steal": BLUE, 
 	"bureaucratTax": ORANGE, "speculatorGamble": ORANGE, "invoice": BLUE, "taxAssignment": BLUE,
 	"inquireExchange": GREEN, "inquireInspect": GREEN, "jesterDisorder": GREEN, "socialistShare": GREEN}
 const LABELS := {"income": "شهرية +1", "foreignAid": "اعانة +2", "tax": "الشلغمي +3",
-	"assassinate": "اغتيال -3", "steal": "اسرق", "exchange": "بدّل", "coup": "Coup -7",
+	"assassinate": "اغتيال -{assassinate}", "steal": "اسرق", "exchange": "بدّل", "coup": "Coup -{coup}",
 	"bureaucratTax": "الشيخ +2", "speculatorGamble": "قمّر", "invoice": "فاتورة", "taxAssignment": "خطية",
 	"inquireExchange": "بدّل كارطة", "inquireInspect": "تنتس", "jesterDisorder": "خربقها", "socialistShare": "وزّع"}
 
@@ -55,11 +55,12 @@ var _queue: Array = []
 var _playing := false
 var _dirty := false
 var _menu: Control
-var _update_url := ""  # an announced release not yet offered
+var _update_url := ""  # set while this build is too old to play
+var _lock: Control  # the "update to keep playing" screen
 var _player_name := "إنت"
 var _bots := 5
-var _turn_seconds := CoupData.TURN_SECONDS
 var _extended_cards := false
+var _extended_points := false
 var _fx := Control.new()  # small effects; survives redraws
 var _seen: Dictionary = {}  # coins and cards at the last look
 var _exchanger := ""
@@ -199,14 +200,16 @@ func _ready() -> void:
 			_callout("Coup!", Color("ff4a38")))
 	game.action_played.connect(func(role, anim): _queue.append(role + "/" + anim))
 	var watch := InviteWatch.new()
-	watch.on_menu = func(): return is_instance_valid(_menu) and (_online == null or _online.code == "")
+	watch.on_menu = func(): return _update_url == "" and is_instance_valid(_menu) and (_online == null or _online.code == "")
 	watch.free_to_ask = func(): return _modal == null
 	watch.invited.connect(_on_invited)
 	add_child(watch)
 	var updates := UpdateCheck.new()
-	updates.found.connect(func(url: String):
+	updates.changed.connect(func(url: String):
 		_update_url = url
-		_offer_update())
+		if url == "" and _lock:  # the announcement was withdrawn
+			_lock.queue_free()
+			_lock = null)
 	add_child(updates)
 	_open_menu()
 
@@ -317,12 +320,13 @@ func _open_log() -> void:
 func _open_how_to() -> void:
 	_close_help()
 	_show_modal(Modal.how_to(game.state.get("roles", CoupData.CLASSIC_ROLES),
-		DuelView.RULES if game.state.has("duel") else TeamView.RULES if game.is_team() else []))
+		DuelView.RULES if game.state.has("duel") else TeamView.RULES if game.is_team() else [],
+		game.state.get("extended", false)))
 
 
 func _open_pool() -> void:
 	_close_help()
-	_show_modal(Modal.pool(game.state.roles))
+	_show_modal(Modal.pool(game.state.roles, game.state.extended))
 
 
 func _open_players() -> void:
@@ -355,7 +359,10 @@ func _join_invite(room: String) -> void:
 
 ## One step back: close a window, cancel a choice, or ask about leaving.
 func _back(may_quit := false) -> void:
-	if _modal:
+	if _lock:
+		if may_quit:
+			get_tree().quit()
+	elif _modal:
 		var top := _modal
 		for child in _modal.get_children():  # a window opened from this one, like the friends list
 			if child is Modal and not child.is_queued_for_deletion():
@@ -450,7 +457,7 @@ func _open_menu() -> void:
 	game.state = {}
 	var menu := StartMenu.new()
 	_menu = menu
-	menu.chosen.connect(func(mode: String, player_name: String, bots: int, seconds: float, extended: bool):
+	menu.chosen.connect(func(mode: String, player_name: String, bots: int, extended: bool, extended_points: bool):
 		_menu = null
 		_duel = mode == "duel"
 		_team = mode == "team"
@@ -460,28 +467,28 @@ func _open_menu() -> void:
 			_bots = bots
 		_extended_cards = extended
 		_player_name = player_name
-		_turn_seconds = seconds
+		_extended_points = extended_points
 		_new_game())
-	menu.online.connect(func(mode: String, player_name: String, seconds: float, extended: bool):
+	menu.online.connect(func(mode: String, player_name: String, extended: bool, extended_points: bool):
 		_menu = null
 		_joining = false
 		_want_duel = mode == "duel"
 		_want_team = mode == "team"
 		_extended_cards = extended
-		_turn_seconds = seconds
+		_extended_points = extended_points
 		_open_online(player_name))
-	menu.join.connect(func(player_name: String, seconds: float, extended: bool):
+	menu.join.connect(func(player_name: String, extended: bool, extended_points: bool):
 		_menu = null
 		_joining = true
 		_want_duel = false  # the room decides the mode
 		_want_team = false
 		_extended_cards = extended
-		_turn_seconds = seconds
+		_extended_points = extended_points
 		_open_online(player_name))
 	menu.settings.connect(_open_settings)
-	menu.cards.connect(func(extended: bool): _show_modal(Modal.gallery(extended)))
+	menu.cards.connect(func(extended: bool, extended_points: bool): _show_modal(Modal.gallery(extended, extended_points)))
 	menu.account.connect(func(player_name: String): _show_modal(AccountView.create(player_name)))
-	menu.how_to.connect(func(mode: String, extended: bool):
+	menu.how_to.connect(func(mode: String, extended: bool, extended_points: bool):
 		var roles: Array = CoupData.CLASSIC_ROLES
 		if extended:
 			roles = []
@@ -492,17 +499,34 @@ func _open_menu() -> void:
 			rules = DuelView.RULES + [DuelView.RATING]
 		elif mode == "team":
 			rules = TeamView.RULES + [TeamView.RATING]
-		_show_modal(Modal.how_to(roles, rules)))
+		_show_modal(Modal.how_to(roles, rules, extended_points)))
 	add_child(menu)
 	_fade()  # after the menu, so the cut from black is over it
-	_offer_update()
 
 
-## Only on the start menu, never over a game or another window.
-func _offer_update() -> void:
-	if _update_url and _modal == null and _menu is StartMenu:
-		_show_modal(Modal.update_offer(_update_url))
-		_update_url = ""
+## A newer release locks the game. Only an online match under way is left to
+## finish first, so that nobody else loses it.
+func _enforce_update() -> void:
+	if _update_url == "":
+		return
+	if _lock == null:
+		if _online and not game.state.is_empty() and game.state.winner_id == "":
+			return
+		_close_help()
+		if _modal:
+			_modal.queue_free()
+			_modal = null
+		if _online == null:
+			if not _menu is StartMenu:
+				_open_menu()  # ends a game against bots
+		elif game.state.is_empty():
+			_leave_online()  # don't keep a lobby waiting
+		# after a finished online match the session stays, to report the rating
+		get_viewport().gui_release_focus()
+		_lock = Modal.update_lock(_update_url)
+		_lock.z_index = 4
+		add_child(_lock)
+	_lock.move_to_front()  # nothing added later may take its taps
 
 
 func _open_online(player_name: String, message := "", invite_room := "") -> void:
@@ -513,6 +537,7 @@ func _open_online(player_name: String, message := "", invite_room := "") -> void
 	_online = OnlineSession.new()
 	_online.game = game
 	_online.extended_cards = _extended_cards
+	_online.extended_points = _extended_points
 	_online.want_duel = _want_duel
 	_online.want_team = _want_team
 	add_child(_online)
@@ -537,7 +562,6 @@ func _show_lobby(player_name: String, message: String, invite_room := "") -> voi
 	menu.joining = _joining
 	menu.invite_room = invite_room
 	menu.invite.connect(func(): _show_modal(FriendsView.create(_online.code)))
-	menu.seconds = _turn_seconds
 	menu.leaderboard.connect(func(): _show_modal(LeaderboardView.create()))
 	menu.back.connect(_leave_online)
 	menu.settings.connect(_open_settings)
@@ -580,18 +604,19 @@ func _new_game() -> void:
 	_fade()
 	var roles: Array = [] if _extended_cards else CoupData.CLASSIC_ROLES
 	if _duel:
-		game.start_duel([{"id": _me, "name": _player_name}, {"id": "bot0", "name": BOTS[0], "is_ai": true}], _turn_seconds, roles)
+		game.start_duel([{"id": _me, "name": _player_name}, {"id": "bot0", "name": BOTS[0], "is_ai": true}], _extended_points, roles)
 		return
 	var players: Array = [{"id": _me, "name": _player_name}]
 	for i in _team_bots if _team else _bots:
 		players.append({"id": "bot%d" % i, "name": BOTS[i], "is_ai": true})
 	if _team:
-		game.start_team(players, _turn_seconds, roles)
+		game.start_team(players, _extended_points, roles)
 		return
-	game.start(players, false, _turn_seconds, roles)
+	game.start(players, _extended_points, roles)
 
 
 func _process(_delta: float) -> void:
+	_enforce_update()
 	if _menu:
 		return
 	if not _playing and not _queue.is_empty():
@@ -1024,6 +1049,9 @@ func _input(event: InputEvent) -> void:
 		Haptics.save_prefs()
 		Haptics.apply_window()
 		get_viewport().set_input_as_handled()
+		return
+	if _lock and (event is InputEventKey or event is InputEventJoypadButton):
+		get_viewport().set_input_as_handled()  # nothing under the lock can be keyed
 		return
 	if not (_drawer_open and event is InputEventMouseButton and event.pressed):
 		return
@@ -1803,7 +1831,7 @@ func _draw_actions() -> void:
 			box = Rect2(224, 474, 190, 58)
 		var usable := game.can_start(action)
 		var color: Color = COLORS.get(action, GREY)
-		var text: String = LABELS[action]
+		var text: String = LABELS[action].format(game.thresholds())
 		if action == "speculatorGamble":
 			text += " +%d" % mini(game.player(_me).coins, 5)
 		var button := _button(text, box, color if usable else color.darkened(0.55), Callable())
@@ -1950,8 +1978,8 @@ func _show_help(action: String) -> void:
 	_over.add_child(_help)
 	var data: Dictionary = CoupData.ACTION_HELP[action]
 	UIKit.panel(_help, Rect2(170, 192, 620, 198), PANEL, GOLD)
-	UIKit.heading(UIKit.label(_help, data.title, Rect2(170, 198, 620, 36), 28, GOLD))
-	UIKit.label(_help, data.text, Rect2(184, 234, 592, 150), 18)
+	UIKit.heading(UIKit.label(_help, data.title.format(game.thresholds()), Rect2(170, 198, 620, 36), 28, GOLD))
+	UIKit.label(_help, data.text.format(game.thresholds()), Rect2(184, 234, 592, 150), 18)
 	UIKit.enter(_help, 0.0, Vector2(0, 14))
 
 
@@ -2114,7 +2142,7 @@ func _on_card(index: int) -> void:
 	_help.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_over.add_child(_help)
 	UIKit.panel(_help, Rect2(380, 150, 550, 194), PANEL, GOLD)
-	UIKit.label(_help, "%s\n%s" % [data.attack, data.defense], Rect2(394, 156, 522, 182), 18)
+	UIKit.label(_help, ("%s\n%s" % [data.attack, data.defense]).format(game.thresholds()), Rect2(394, 156, 522, 182), 18)
 	UIKit.enter(_help, 0.0, Vector2(0, 14))
 	var shown := _help
 	get_tree().create_timer(maxf(3.5, (data.attack + data.defense).length() * 0.05)).timeout.connect(func():
