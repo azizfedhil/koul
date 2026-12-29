@@ -289,6 +289,7 @@ func back_to_lobby() -> void:
 		return
 	seats = seats.filter(func(s): return not s.is_ai)
 	phase = "lobby"
+	CoupAI.remember(game.state)
 	game.state = {}
 	_events.clear()
 	_touch()

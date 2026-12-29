@@ -40,6 +40,7 @@ func start(players: Array, extended := false, turn_seconds := CoupData.TURN_SECO
 	for p in players:
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": 2,
 			"hand": [{"type": deck.pop_back(), "lost": false}, {"type": deck.pop_back(), "lost": false}]})
+	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
 		"extended": extended, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
@@ -75,6 +76,7 @@ func start_duel(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_ro
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": 0, "hand": []})
 		wins[p.id] = 0
 	var first := randi() % 2
+	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
 		"extended": false, "mixed": forced_roles.is_empty(), "roles": _pick_roles(forced_roles), "deck": [], "players": list,
@@ -146,6 +148,7 @@ func _deal_round() -> void:
 	state.tax_assignments = []  # a tax does not outlive its round
 	state.claims = {}  # new hands
 	state.denied = {}
+	state.avoided = {}
 	bot_memory.clear()
 	state.turn_no += 1  # keeps counting across rounds, so old clicks stay old
 	state.turn_time_left = state.turn_seconds
@@ -221,6 +224,7 @@ func start_team(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_ro
 		var start_coins := 1 if i == solo else 2
 		coins += start_coins
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": start_coins, "hand": hand})
+	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
 		"extended": false, "mixed": forced_roles.is_empty(), "roles": roles, "deck": deck, "players": list,
@@ -666,6 +670,7 @@ func challenge(id: String, window_id := "") -> bool:
 
 	if live_indices(claimant).any(func(i): return claimant.hand[i].type == role):
 		# Truthful: the challenger loses a card, then play continues.
+		_count("truths", claimant.id)
 		_prove_and_replace(claimant, role)
 		_say("%s طلع غالط! %s عندو الكارتة." % [challenger.name, claimant.name], "bad")
 		var next: Dictionary
@@ -761,6 +766,8 @@ func _apply(p: Dictionary) -> void:
 	var th := thresholds()
 	if p.action in ["steal", "invoice", "assassinate", "jesterDisorder"]:
 		_note_denied(p.target_id, p.block_roles)
+	if p.action in ["income", "foreignAid"] and duke_role() in ["duke", "bureaucrat"]:
+		_note_avoided(p.actor_id, duke_role())
 	var shown: Array = {"tax": ["duke", "tax"], "steal": ["captain", "steal"], "exchange": ["ambassador", "exchange"],
 		"assassinate": ["assassin", "assassinate"], "coup": ["common", "coup"],
 		"taxAssignment": ["customsOfficer", "action"], "reactiveTax": ["customsOfficer", "action"],
@@ -1240,6 +1247,7 @@ func _note_claim(id: String, role: String) -> void:
 	if not state.claims.has(id):
 		state.claims[id] = {}
 	state.claims[id][role] = true
+	_count("claim_count", id)
 	state.windows = state.get("windows", 0) + 1
 
 
@@ -1251,6 +1259,20 @@ func _note_denied(id: String, roles: Array) -> void:
 		state.denied[id] = {}
 	for role in roles:
 		state.denied[id][role] = true
+
+
+func _count(key: String, id: String) -> void:
+	if not state.has(key):
+		state[key] = {}
+	state[key][id] = state[key].get(id, 0) + 1
+
+
+func _note_avoided(id: String, role: String) -> void:
+	if not state.has("avoided"):
+		state.avoided = {}
+	if not state.avoided.has(id):
+		state.avoided[id] = {}
+	state.avoided[id][role] = state.avoided[id].get(role, 0) + 1
 
 
 func _notes(id: String) -> Dictionary:
@@ -1267,6 +1289,7 @@ func _forget(id: String, role := "") -> void:
 			notes.get("seen", {}).erase(id)
 	if role == "":
 		state.get("denied", {}).erase(id)
+		state.get("avoided", {}).erase(id)
 	var claims: Dictionary = state.get("claims", {})
 	if role == "":
 		claims.erase(id)
@@ -1359,6 +1382,7 @@ func _prove_and_replace(p: Dictionary, role: String) -> void:
 			_prove_and_replace_at(p, i)
 			_forget(p.id, role)
 			state.get("denied", {}).erase(p.id)  # a new card
+			state.get("avoided", {}).erase(p.id)
 			return
 
 
