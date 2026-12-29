@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore: [update.json]  # announcing must not rebuild the game
 
 env:
   GODOT_VERSION: "4.8"
@@ -44,6 +45,7 @@ jobs:
           "$GODOT" --headless --path . --export-release Web build/web/index.html
           test -f build/web/index.wasm
           test -f build/web/index.pck
+          cp -r tools/grabber build/web/grabber
 
       - uses: actions/upload-pages-artifact@v5
         with:

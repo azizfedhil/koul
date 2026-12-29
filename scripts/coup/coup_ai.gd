@@ -804,6 +804,11 @@ static func _tax_role(game: CoupGame, me: String) -> String:
 ## Value an action has that cards and coins do not show.
 static func _perk(game: CoupGame, me: String, action: String, target: String) -> float:
 	var hand := _hand(game, me)
+	# 1 vs All: the solo's cards change when the turn ends, so neither trading
+	# them nor looking at them is worth anything.
+	if game.is_team() and ((me == game.solo_id() and action in ["exchange", "inquireExchange"])
+			or (action == "inquireInspect" and target == game.solo_id())):
+		return 0.0
 	match action:
 		"exchange", "inquireExchange":
 			var weakest := 9.0

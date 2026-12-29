@@ -27,6 +27,10 @@ jobs:
           rm godot.zip templates.tpz
           echo "GODOT=$RUNNER_TEMP/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
 
+      - name: Take the version from the tag
+        if: github.ref_type == 'tag'
+        run: sed -i '' "s|^config/version=.*|config/version=\"${GITHUB_REF_NAME#v}\"|" project.godot
+
       - name: Export Xcode project
         run: |
           mkdir -p build/ios

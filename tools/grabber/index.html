@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Koul update grabber</title>
+<style>
+body{margin:0;background:#2a6fb5;color:#f4e4c1;font:17px/1.5 Georgia,serif}
+main{max-width:30rem;margin:6vh auto;background:#2a1a14;border:4px solid #f0b84a;border-radius:14rem 14rem 8px 8px;padding:5rem 1.5rem 1.5rem}
+h1{text-align:center;color:#f0b84a;margin:0 0 1.5rem;font-size:1.7rem}
+input[type=url],input[type=password]{box-sizing:border-box;width:100%;padding:.6rem;margin:.3rem 0 1rem;font:inherit;border:0;border-radius:4px}
+.check{display:flex;gap:.7rem;align-items:center;margin-bottom:1rem}
+.check input{width:1.6rem;height:1.6rem;accent-color:#37875a}
+button{width:100%;padding:.7rem;font:inherit;font-weight:bold;background:#f0b84a;color:#140c0a;border:0;border-radius:4px;cursor:pointer}
+:focus-visible{outline:3px solid #fff}
+small{display:block;word-break:break-all;margin-top:.7rem}
+</style>
+<main>
+<h1>Koul update grabber</h1>
+<label class="check"><input id="on" type="checkbox" disabled>Tell players an update is available</label>
+<label>GitHub token (kept in this browser)<input id="token" type="password" autocomplete="off"></label>
+<button id="save">Save</button>
+<p id="status" role="status"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const owner = location.hostname.split('.')[0];
+const first = location.pathname.split('/')[1];
+const repo = first === 'grabber' ? location.hostname : first;
+const base = `https://api.github.com/repos/${owner}/${repo}`;
+const file = base + '/contents/update.json';
+const say = text => $('status').textContent = text;
+$('token').value = localStorage.getItem('koul-token') || '';
+let current, previous;
+
+async function api(url, options = {}) {
+  const headers = {Accept: 'application/vnd.github+json'};
+  const token = $('token').value.trim();
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const reply = await fetch(url, {...options, headers, cache: 'no-store'});
+  if (!reply.ok) throw Error(`GitHub said ${reply.status}.`);
+  return reply.json();
+}
+
+const number = tag => tag.replace(/^v/, '').split('.').concat(0, 0).slice(0, 3)
+  .reduce((n, part) => n * 10000 + (parseInt(part) || 0), 0);
+
+async function load() {
+  try {
+    [current, previous] = (await api(base + '/releases?per_page=100'))
+      .filter(r => !r.draft && !r.prerelease)
+      .map(r => r.tag_name)
+      .sort((a, b) => number(b) - number(a));
+    const state = JSON.parse(atob((await api(file)).content));
+    $('on').disabled = !previous;
+    $('on').checked = Boolean(state.available && state.current === current);
+    say(!current ? 'No release yet.'
+      : !previous ? 'This is the first release, so there is nothing to announce.'
+      : $('on').checked ? 'Players are being told about the latest release.'
+      : 'The latest release has not been announced.');
+  } catch (e) { say('Could not read the repo. ' + e.message); }
+}
+
+$('token').onchange = load;
+$('save').onclick = async () => {
+  $('save').disabled = true;
+  say('Saving…');
+  try {
+    if (!$('token').value.trim()) throw Error('Add your GitHub token first.');
+    const wanted = $('on').checked;
+    await load();
+    if (!previous) throw Error('You need two releases before announcing.');
+    const on = wanted;
+    const old = await api(file);
+    await api(file, {method: 'PUT', body: JSON.stringify({
+      message: on ? 'Announce update' : 'Clear update notice',
+      sha: old.sha,
+      content: btoa(JSON.stringify({available: on, current, previous}))
+    })});
+    localStorage.setItem('koul-token', $('token').value.trim());
+    $('on').checked = on;
+    say((on ? 'Announced.' : 'Notice cleared.') + ' Players see the change in a few minutes.');
+  } catch (e) { say('Not saved. ' + e.message); }
+  $('save').disabled = false;
+};
+load();
+</script>

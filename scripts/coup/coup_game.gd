@@ -201,9 +201,10 @@ func _auto_duel(id: String) -> bool:
 
 # ── 1 vs All ──────────────────────────────────────────────────
 # A player picked at random (the "solo") has two cards and one coin. Everyone
-# else is one team, with one card each. The solo plays after every teammate:
-# solo, mate 1, solo, mate 2, ... Teammates only ever act against the solo, so
-# no card or coin can pass between them and none can look at another's card.
+# else is one team, with one card each. The solo starts, then everyone plays in
+# seat order. After every turn the solo's live cards are reshuffled into the deck
+# and drawn again. Teammates only ever act against the solo, so no card or coin
+# can pass between them and none can look at another's card.
 
 func start_team(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_roles: Array = []) -> bool:
 	if players.size() < TEAM_MIN or players.size() > TEAM_MAX:
@@ -233,8 +234,7 @@ func start_team(players: Array, turn_seconds := CoupData.TURN_SECONDS, forced_ro
 		"pending": {}, "pending_loss": {}, "pending_exchange": {}, "pending_estate": {},
 		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
 		"next_window": 0, "turn_no": 0,
-		# last: the seat of the teammate who played most recently
-		"team": {"solo": list[solo].id, "last": solo},
+		"team": {"solo": list[solo].id},
 	}
 	_say("القرعة خرجت: %s وحدو ضد الكل!" % list[solo].name)
 	changed.emit()
@@ -861,10 +861,16 @@ func _apply(p: Dictionary) -> void:
 			var loss := {"type": "loss", "target_id": target.id,
 				"reason": "تضرّبت بCoup. اختار شنية الكارتة الي تخسرها." if is_coup
 					else "تضرّبت من حفار القبور. اختار شنية الكارتة الي تخسرها."}
-			if "customsOfficer" in state.roles:
-				_open_reactive_tax(actor.id, 3 if is_coup else 2, loss)
-			else:
+			if "customsOfficer" not in state.roles:
 				_after_loss(loss)
+				return
+			var live := live_indices(target)
+			if live.size() == 1:
+				# Their last card falls first: they are out before anyone can tax the hit.
+				_reveal(target, live[0])
+				loss = {"type": "turn"}
+			# Nothing answers a coup, so its target cannot tax it. Others still can.
+			_open_reactive_tax(actor.id, 3 if is_coup else 2, loss, [target.id] if is_coup else [])
 			return
 	_next_turn()
 
@@ -992,8 +998,12 @@ func skip_estate(id: String) -> bool:
 	return true
 
 
-func _open_reactive_tax(actor_id: String, amount: int, next: Dictionary) -> void:
-	state.pending_reactive_tax = {"actor_id": actor_id, "amount": amount, "next": next, "passed": [],
+## barred: players who may not claim, so they count as having passed already.
+func _open_reactive_tax(actor_id: String, amount: int, next: Dictionary, barred: Array = []) -> void:
+	if _is_over() or foes(actor_id).all(func(a): return a.id in barred):
+		_after_loss(next)  # nobody to ask
+		return
+	state.pending_reactive_tax = {"actor_id": actor_id, "amount": amount, "next": next, "passed": barred.duplicate(),
 		"time_left": CoupData.RESPONSE_SECONDS}
 	_say("سي فلان: هل تدعي الضريبة؟ (+%d فلوس من %s)" % [amount, player(actor_id).name])
 
@@ -1325,18 +1335,10 @@ func _is_over() -> bool:
 
 ## The seat that plays after this one.
 func next_index() -> int:
-	var solo := solo_id()
 	var index: int = state.turn_index
-	if is_team():
-		if current_player().id != solo:
-			for i in state.players.size():
-				if state.players[i].id == solo:
-					return i
-		index = state.team.last
 	for n in state.players.size():
 		index = (index + 1) % state.players.size()
-		var p: Dictionary = state.players[index]
-		if p.id != solo and not live_indices(p).is_empty():
+		if not live_indices(state.players[index]).is_empty():
 			break
 	return index
 
@@ -1345,12 +1347,24 @@ func _next_turn() -> void:
 	if _is_over():
 		_end_game()
 		return
-	var index := next_index()
-	state.turn_index = index
-	if is_team() and state.players[index].id != solo_id():
-		state.team.last = index
+	if is_team():
+		_reshuffle_solo()
+	state.turn_index = next_index()
 	state.turn_no += 1
 	state.turn_time_left = state.turn_seconds
+
+
+## 1 vs All: the solo's live cards go back, the deck is shuffled and the same
+## number is drawn. Lost cards stay where they are.
+func _reshuffle_solo() -> void:
+	var p := player(solo_id())
+	var live := live_indices(p)
+	for i in live:
+		state.deck.append(p.hand[i].type)
+	state.deck.shuffle()
+	for i in live:
+		p.hand[i].type = state.deck.pop_back()
+	_forget(p.id)  # claims and peeks were about the old cards
 
 
 func _end_game() -> void:

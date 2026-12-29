@@ -100,6 +100,15 @@ func _font_choice(y: float, on_change: Callable) -> void:
 		on_change.call("kawkab"))
 
 
+static func update_offer(url: String) -> Modal:
+	var modal := Modal.new("تحديث جديد", Rect2(260, 150, 440, 230))
+	UIKit.rtl(UIKit.label(modal.panel, "فمّا نسخة جديدة من اللعبة.", Rect2(20, 70, 400, 44), 26))
+	UIKit.button(modal.panel, "نزّلها", Rect2(110, 140, 220, 60), UIKit.MINT, func():
+		OS.shell_open(url)
+		modal.close(), 30)
+	return modal
+
+
 static func history(entries: Array) -> Modal:
 	var modal := Modal.new("السجل", Rect2(180, 40, 600, 460))
 	var list := modal._scroll(Rect2(20, 60, 560, 386))

@@ -54,6 +54,7 @@ var _queue: Array = []
 var _playing := false
 var _dirty := false
 var _menu: Control
+var _update_url := ""  # an announced release not yet offered
 var _player_name := "إنت"
 var _bots := 5
 var _turn_seconds := CoupData.TURN_SECONDS
@@ -201,6 +202,11 @@ func _ready() -> void:
 	watch.free_to_ask = func(): return _modal == null
 	watch.invited.connect(_on_invited)
 	add_child(watch)
+	var updates := UpdateCheck.new()
+	updates.found.connect(func(url: String):
+		_update_url = url
+		_offer_update())
+	add_child(updates)
 	_open_menu()
 
 
@@ -488,6 +494,14 @@ func _open_menu() -> void:
 		_show_modal(Modal.how_to(roles, rules)))
 	add_child(menu)
 	_fade()  # after the menu, so the cut from black is over it
+	_offer_update()
+
+
+## Only on the start menu, never over a game or another window.
+func _offer_update() -> void:
+	if _update_url and _modal == null and _menu is StartMenu:
+		_show_modal(Modal.update_offer(_update_url))
+		_update_url = ""
 
 
 func _open_online(player_name: String, message := "", invite_room := "") -> void:
@@ -1095,12 +1109,11 @@ func _update_info() -> void:
 		lost += p.hand.filter(func(c): return c.lost).size()
 	var next: String = "إنت" if s.players[index].id == _me else UIKit.ltr(s.players[index].name)
 	_info.text = "" if s.winner_id else "بعدك: %s\nكوارط طاحو: %d" % [next, lost]
-	if s.has("team") and s.winner_id == "":  # the turn order is not the seat order
-		var after: Dictionary = s.players[game.next_index()]
+	if s.has("team") and s.winner_id == "":  # how much of the team is left
 		var mates: Array = s.players.filter(func(p): return p.id != game.solo_id())
 		var standing := mates.filter(func(p): return game.is_alive(p.id)).size()
 		UIKit.rtl(_info)
-		_info.text = "بعدك: %s\n%s: %d من %d" % ["إنت" if after.id == _me else UIKit.ltr(after.name),
+		_info.text = "بعدك: %s\n%s: %d من %d" % [next,
 			"الفريق" if _me == game.solo_id() else "فريقك", standing, mates.size()]
 	if s.has("duel"):  # with one opponent "next" says nothing; the score does
 		var foe: Dictionary = _others()[0]
