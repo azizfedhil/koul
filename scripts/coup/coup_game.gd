@@ -14,6 +14,7 @@ signal blocked
 signal challenged
 signal targeted
 signal resolved(action: String)  # an action went through
+signal recorded(match_data: Dictionary)  # for training the bots, see MatchLog
 
 ## 1v1: best of three, and everything about the match lives in state.duel.
 const DUEL_WINS := 2
@@ -25,6 +26,10 @@ const TEAM_MAX := 6
 var state: Dictionary = {}
 ## What each bot has privately seen. Kept out of state, which is sent to clients.
 var bot_memory: Dictionary = {}
+## Set before starting a game to have it recorded.
+var record := false
+var _log: MatchLog
+var _auto := false  # the move being made was not chosen by its player
 
 
 ## players: [{"id": "p1", "name": "...", "is_ai": false}, ...]
@@ -40,6 +45,7 @@ func start(players: Array, extended_points := false, forced_roles: Array = []) -
 	for p in players:
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": 2,
 			"hand": [{"type": deck.pop_back(), "lost": false}, {"type": deck.pop_back(), "lost": false}]})
+	close_record()
 	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
@@ -50,6 +56,7 @@ func start(players: Array, extended_points := false, forced_roles: Array = []) -
 		"pending_reactive_tax": {}, "pending_inspect": {}, "pending_jester": {}, "pending_share": {},
 		"next_window": 0, "turn_no": 0,
 	}
+	_open_record()
 	_say("كل واحد بدا بزوز فلوس وزوز كوارط. التبلعيط محلول، أما \"تكذب!\" تستنى.")
 	changed.emit()
 	return true
@@ -76,6 +83,7 @@ func start_duel(players: Array, extended_points := false, forced_roles: Array = 
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": 0, "hand": []})
 		wins[p.id] = 0
 	var first := randi() % 2
+	close_record()
 	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
@@ -89,6 +97,7 @@ func start_duel(players: Array, extended_points := false, forced_roles: Array = 
 		"duel": {"phase": "pick", "round": 1, "wins": wins, "first": list[first].id, "loser": "",
 			"picks": {}, "last": {}, "time_left": DUEL_SECONDS},
 	}
+	_open_record()
 	changed.emit()
 	return true
 
@@ -122,6 +131,7 @@ func pick_pair(id: String, pair: Array, round_no: int) -> bool:
 			or state.duel.picks.has(id) or pair.size() != 2 or not pair.all(func(r): return r is String and r in state.roles) \
 			or pair[0] == pair[1] or is_repeat(id, pair):
 		return false
+	_note(id, ["pick", pair])
 	state.duel.picks[id] = pair.duplicate()
 	if state.duel.picks.size() == state.players.size():
 		_deal_round()
@@ -159,6 +169,8 @@ func _deal_round() -> void:
 
 func _end_round(winner_id: String) -> void:
 	var duel: Dictionary = state.duel
+	if _log:
+		_log.round_won(self, winner_id)
 	duel.wins[winner_id] += 1
 	duel.last = duel.picks.duplicate(true)
 	for id in duel.picks:
@@ -181,6 +193,7 @@ func _end_round(winner_id: String) -> void:
 func choose_first(id: String, first_id: String, round_no: int) -> bool:
 	if duel_phase() != "order" or round_no != state.duel.round or id != state.duel.loser or player(first_id).is_empty():
 		return false
+	_note(id, ["first", first_id])
 	var duel: Dictionary = state.duel
 	duel.first = first_id
 	duel.round += 1
@@ -229,6 +242,7 @@ func start_team(players: Array, extended_points := false, forced_roles: Array = 
 		var start_coins := 1 if i == solo else 2
 		coins += start_coins
 		list.append({"id": p.id, "name": p.name, "is_ai": p.get("is_ai", false), "coins": start_coins, "hand": hand})
+	close_record()
 	CoupAI.remember(state)
 	bot_memory.clear()
 	state = {
@@ -240,6 +254,7 @@ func start_team(players: Array, extended_points := false, forced_roles: Array = 
 		"next_window": 0, "turn_no": 0,
 		"team": {"solo": list[solo].id},
 	}
+	_open_record()
 	_say("القرعة خرجت: %s وحدو ضد الكل!" % list[solo].name)
 	changed.emit()
 	return true
@@ -496,6 +511,14 @@ func apply(id: String, move: Array) -> bool:
 
 ## A safe move for someone who dropped out, so the table never stalls on them.
 func autoplay(id: String) -> bool:
+	var before := _auto
+	_auto = true
+	var moved := _autoplay(id)
+	_auto = before
+	return moved
+
+
+func _autoplay(id: String) -> bool:
 	if state.is_empty() or state.winner_id != "":
 		return false
 	if between_rounds():
@@ -551,9 +574,11 @@ func start_action(actor_id: String, action: String, target_id := "", tax_role :=
 	if action == "taxAssignment" and tax_role not in state.roles:
 		return false
 	var claim := claim_for(action)
+	var seen := _view(actor_id, ["action", action, target_id, tax_role])
 	if claim != "" and not _pay_role_tax(actor, claim, thresholds().assassinate if action == "assassinate" else 0):
 		changed.emit()
 		return false
+	_keep(seen)
 	if target_id != "" and action != "coup":  # a coup has its own sound
 		targeted.emit()
 	var p := _make_pending(action, actor_id, target_id, claim, block_roles(action))
@@ -599,6 +624,7 @@ func pass_response(id: String, window_id := "") -> bool:
 		return false
 	var p: Dictionary = state.pending
 	if id not in p.passes:
+		_note(id, ["pass"])
 		p.passes.append(id)
 	if responders().all(func(r): return r.id in p.passes):
 		_close_window()
@@ -611,6 +637,7 @@ func block(id: String, role := "", window_id := "") -> bool:
 		return false
 	var p: Dictionary = state.pending
 	var choice := {"id": id, "role": role if role in p.block_roles else p.block_roles[0]}
+	var seen := _view(id, ["block", choice.role])
 	var paid := "%s/%s" % [id, choice.role]  # a reopened window must not charge twice
 	if paid not in p.taxed:
 		if not _pay_role_tax(player(id), choice.role):
@@ -618,6 +645,7 @@ func block(id: String, role := "", window_id := "") -> bool:
 			return false
 		p.taxed.append(paid)
 		_count("blocked", "%s|%s" % [id, p.action])
+	_keep(seen)
 	# Everyone else gets to call the actor's claim before the block takes effect.
 	if p.claim != "" and responders().any(func(r): return r.id != id and r.id not in p.passes):
 		p.queued_block = choice
@@ -644,9 +672,11 @@ func deflect(id: String, new_target_id: String, window_id := "") -> bool:
 	if not can_deflect(id) or (window_id != "" and window_id != state.pending.id) or not is_alive(new_target_id) \
 			or new_target_id in [id, state.pending.actor_id] or same_side(id, new_target_id):
 		return false
+	var seen := _view(id, ["deflect", new_target_id])
 	if not _pay_role_tax(player(id), "contessa", CoupData.DEFLECT_COST):
 		changed.emit()
 		return false
+	_keep(seen)
 	var p: Dictionary = state.pending.duplicate(true)
 	targeted.emit()
 	_count("blocked", "%s|assassinate" % id)
@@ -663,6 +693,7 @@ func deflect(id: String, new_target_id: String, window_id := "") -> bool:
 func challenge(id: String, window_id := "") -> bool:
 	if not can_challenge(id, window_id):
 		return false
+	_note(id, ["challenge"])
 	var p: Dictionary = state.pending.duplicate(true)
 	var stage: String = p.stage
 	var claimant := player(claimant_id())
@@ -947,6 +978,7 @@ func choose_loss(id: String, hand_index: int, prompt_id := "") -> bool:
 	var loss: Dictionary = state.pending_loss
 	if loss.is_empty() or (prompt_id != "" and prompt_id != loss.id) or loss.player_id != id or hand_index not in live_indices(player(id)):
 		return false
+	_note(id, ["loss", player(id).hand[hand_index].type])
 	_reveal(player(id), hand_index)
 	_after_loss(loss.next)
 	changed.emit()
@@ -980,9 +1012,11 @@ func claim_estate(id: String) -> bool:
 	var estate: Dictionary = state.pending_estate
 	if estate.is_empty() or not is_alive(id) or id in estate.passed:
 		return false
+	var seen := _view(id, ["estate", true])
 	if not _pay_role_tax(player(id), "lawyer"):
 		changed.emit()
 		return false
+	_keep(seen)
 	state.pending_estate = {}
 	var p := _make_pending("estateClaim", id, "", "lawyer", [])
 	p.estate = estate
@@ -998,6 +1032,7 @@ func skip_estate(id: String) -> bool:
 	var estate: Dictionary = state.pending_estate
 	if estate.is_empty() or not is_alive(id) or id in estate.passed:
 		return false
+	_note(id, ["estate", false])
 	estate.passed.append(id)
 	# The offer stays open until everyone still playing has skipped.
 	if alive_players().all(func(a): return a.id in estate.passed):
@@ -1023,10 +1058,12 @@ func respond_reactive_tax(id: String, claim: bool) -> bool:
 	var rt: Dictionary = state.pending_reactive_tax
 	if rt.is_empty() or id == rt.actor_id or not is_alive(id) or id in rt.passed or same_side(id, rt.actor_id):
 		return false
+	var seen := _view(id, ["reactive", claim])
 	if claim:
 		if not _pay_role_tax(player(id), "customsOfficer"):
 			changed.emit()
 			return false
+		_keep(seen)
 		state.pending_reactive_tax = {}
 		var p := _make_pending("reactiveTax", id, rt.actor_id, "customsOfficer", ["customsOfficer"])
 		p.amount = rt.amount
@@ -1034,6 +1071,7 @@ func respond_reactive_tax(id: String, claim: bool) -> bool:
 		_open_window(p, "%s ادعى سي فلان ويطالب بضريبة من %s. تقدر تكذّبو ولا تسكّر بسي فلان!" % [
 			player(id).name, player(rt.actor_id).name])
 	else:
+		_keep(seen)
 		rt.passed.append(id)
 		if foes(rt.actor_id).all(func(a): return a.id in rt.passed):
 			state.pending_reactive_tax = {}
@@ -1063,6 +1101,7 @@ func choose_exchange(id: String, indices: Array, prompt_id := "") -> bool:
 		if i < 0 or i >= ex.pool.size() or i in seen:
 			return false
 		seen.append(i)
+	_note(id, ["exchange", indices.map(func(i): return ex.pool[i])])
 	var p := player(id)
 	var live := live_indices(p)
 	for n in live.size():
@@ -1084,6 +1123,7 @@ func show_card(id: String, hand_index: int) -> bool:
 	var insp: Dictionary = state.pending_inspect
 	if insp.is_empty() or insp.target_id != id or insp.hand_index >= 0 or hand_index not in live_indices(player(id)):
 		return false
+	_note(id, ["show", player(id).hand[hand_index].type])
 	insp.hand_index = hand_index
 	insp.card_type = player(id).hand[hand_index].type
 	changed.emit()
@@ -1094,6 +1134,7 @@ func resolve_inspect(id: String, force_swap: bool) -> bool:
 	var insp: Dictionary = state.pending_inspect
 	if insp.is_empty() or insp.actor_id != id or insp.hand_index < 0:
 		return false
+	_note(id, ["inspect", force_swap])
 	var target := player(insp.target_id)
 	if force_swap and not target.hand[insp.hand_index].lost:
 		# Draw before returning the old card, so it cannot come straight back.
@@ -1124,6 +1165,7 @@ func resolve_jester(id: String, give: int, back: int) -> bool:
 	var pool: Array = live.map(func(i): return actor.hand[i].type) + j.temps
 	if give == back or give not in range(pool.size()) or back not in range(pool.size()):
 		return false
+	_note(id, ["jester", pool[give], pool[back]])
 	var kept: Array = []
 	for i in pool.size():
 		if i != give and i != back:
@@ -1154,6 +1196,7 @@ func share_choice(id: String, take: String, hand_index := -1) -> bool:
 		return false
 	if take == "card" and hand_index not in live_indices(player(id)):
 		return false
+	_note(id, ["give", take, player(id).hand[hand_index].type if take == "card" else ""])
 	s.choices[id] = {"take": take, "index": hand_index}
 	changed.emit()
 	return true
@@ -1187,6 +1230,7 @@ func resolve_share(id: String, keep_hand_indices: Array, keep_from_ids: Array) -
 			(kept if opp_id in keep_from_ids else unkept).append(card.type)
 	if not slots.is_empty() and kept.size() != live.size():
 		return false
+	_note(id, ["share", kept, keep_from_ids])
 	for opp_id in s.opponents:
 		var opp := player(opp_id)
 		if s.choices[opp_id].take == "coin" and opp.coins > 0:
@@ -1220,14 +1264,21 @@ func tick(delta: float) -> void:
 		state.duel.time_left -= delta
 		if state.duel.time_left <= 0.0:
 			var phase := duel_phase()
+			_auto = true
 			for p in state.players:
 				_auto_duel(p.id)
 				if duel_phase() != phase:
 					break
+			_auto = false
 		return
 	if not state.pending.is_empty():
 		state.pending.time_left -= delta
 		if state.pending.time_left <= 0.0:
+			_auto = true
+			for r in responders():
+				if r.id not in state.pending.passes:
+					_note(r.id, ["pass"])  # silence
+			_auto = false
 			_close_window()
 			changed.emit()
 	elif not state.pending_estate.is_empty():
@@ -1252,10 +1303,44 @@ func tick(delta: float) -> void:
 			if actor.coins >= thresholds().must_coup:
 				autoplay(actor.id)  # a forced coup cannot be timed out
 			else:
+				_auto = true
+				_note(actor.id, ["timeout"])
+				_auto = false
 				_gain(actor, 1)
 				_say("%s فات الوقت، خذا شهرية +1 وعدّى الدور." % actor.name)
 				_next_turn()
 			changed.emit()
+
+
+# ── Recording ─────────────────────────────────────────────────
+
+func _open_record() -> void:
+	_log = MatchLog.new() if record else null
+	if _log:
+		state.record_id = _log.id
+
+
+## Hands over the record, once. Call before dropping or replacing a game.
+func close_record() -> void:
+	if _log == null:
+		return
+	var data := _log.finish(self)
+	_log = null
+	if not data.is_empty():
+		recorded.emit(data)
+
+
+func _view(id: String, move: Array) -> Dictionary:
+	return _log.view(self, id, move, _auto) if _log else {}
+
+
+func _keep(seen: Dictionary) -> void:
+	if _log and not seen.is_empty():
+		_log.add(seen, self)
+
+
+func _note(id: String, move: Array) -> void:
+	_keep(_view(id, move))
 
 
 # ── Helpers ───────────────────────────────────────────────────
@@ -1387,6 +1472,12 @@ func _reshuffle_solo() -> void:
 
 
 func _end_game() -> void:
+	_settle_game()
+	if state.winner_id != "":
+		close_record()
+
+
+func _settle_game() -> void:
 	if state.has("duel") and duel_phase() != "play":
 		return  # this round is already counted
 	for key in ["pending", "pending_loss", "pending_exchange", "pending_estate",

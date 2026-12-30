@@ -272,6 +272,7 @@ func start_game(bots: int) -> void:
 	_events.clear()
 	_away.clear()
 	var roles: Array = [] if extended_cards else CoupData.CLASSIC_ROLES
+	game.record = true
 	if duel:
 		game.start_duel(seats, extended_points, roles)
 	elif team:
@@ -294,6 +295,7 @@ func back_to_lobby() -> void:
 	seats = seats.filter(func(s): return not s.is_ai)
 	phase = "lobby"
 	CoupAI.remember(game.state)
+	game.close_record()
 	game.state = {}
 	_events.clear()
 	_touch()

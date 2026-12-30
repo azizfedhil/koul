@@ -183,6 +183,9 @@ func _ready() -> void:
 	_duel_view.help.connect(_open_how_to)
 	add_child(match_node)
 	game = match_node.game
+	var upload := MatchUpload.new()
+	add_child(upload)
+	game.recorded.connect(upload.add)
 	game.blocked.connect(func():
 		_audio.play("block")
 		_callout("سكّرها!", BLUE))
@@ -454,6 +457,7 @@ func _open_menu() -> void:
 		_online.queue_free()
 		_online = null
 	_me = "me"
+	game.close_record()
 	game.state = {}
 	var menu := StartMenu.new()
 	_menu = menu
@@ -533,6 +537,7 @@ func _open_online(player_name: String, message := "", invite_room := "") -> void
 	_clear_view()
 	if _online:
 		_online.queue_free()
+	game.close_record()
 	game.state = {}
 	_online = OnlineSession.new()
 	_online.game = game
@@ -602,6 +607,7 @@ func _leave_game() -> void:
 func _new_game() -> void:
 	_clear_view()
 	_fade()
+	game.record = true
 	var roles: Array = [] if _extended_cards else CoupData.CLASSIC_ROLES
 	if _duel:
 		game.start_duel([{"id": _me, "name": _player_name}, {"id": "bot0", "name": BOTS[0], "is_ai": true}], _extended_points, roles)
